@@ -122,7 +122,6 @@ class CTransformer(Transformer):
     def gt(self, args):  return args[0] > args[1]
     def ge(self, args):  return args[0] >= args[1]
 
-    # Operatore unario matematico (es. -5)
     def neg(self, args):
         return -args[0]
 
