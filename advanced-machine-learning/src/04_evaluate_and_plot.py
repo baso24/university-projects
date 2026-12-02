@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 import importlib
 import sys
 from pathlib import Path
@@ -15,11 +13,7 @@ import seaborn as sns
 import torch
 from sklearn.metrics import balanced_accuracy_score, f1_score, roc_auc_score
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-SRC_DIR = Path(__file__).resolve().parent
-for _path in (PROJECT_ROOT, SRC_DIR):
-    if str(_path) not in sys.path:
-        sys.path.insert(0, str(_path))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from config import (
     BOOTSTRAP_N_RESAMPLES,
@@ -58,7 +52,7 @@ def stratified_bootstrap_roc_auc(
     y_prob: np.ndarray,
     n_resamples: int = BOOTSTRAP_N_RESAMPLES,
     seed: int = SEED,
-) -> tuple[float, float]:
+):
     y_true_arr = np.asarray(y_true, dtype=int).reshape(-1)
     y_prob_arr = np.asarray(y_prob, dtype=np.float64).reshape(-1)
 
@@ -77,11 +71,7 @@ def stratified_bootstrap_roc_auc(
 
 
 # Carica un modello MLP salvato e ne valuta le metriche sul test set senza leakage.
-def evaluate_model(
-    layer: str,
-    timestep: int,
-    device: torch.device,
-) -> dict[str, object]:
+def evaluate_model(layer: str, timestep: int, device: torch.device):
     saved = torch.load(
         get_model_path(layer, timestep),
         map_location="cpu",
@@ -99,8 +89,8 @@ def evaluate_model(
 
     model = MLPClassifier(
         in_features=int(saved["in_features"]),
-        hidden_dims=[int(d) for d in saved["hidden_dims"]],
-        dropouts=[float(p) for p in saved["dropouts"]],
+        hidden_dims=list(saved["hidden_dims"]),
+        dropouts=list(saved["dropouts"]),
     )
     model.load_state_dict(saved["model_state_dict"])
     model = model.to(device=device, dtype=torch.float32)
@@ -133,7 +123,7 @@ def evaluate_model(
 
 
 # Genera la heatmap 5x3 del Test ROC-AUC per blocco U-Net e timestep.
-def plot_heatmap_roc_auc(df: pd.DataFrame, output_path: Path) -> None:
+def plot_heatmap_roc_auc(df: pd.DataFrame, output_path: Path):
     matrix = df.pivot(
         index="layer", columns="timestep", values="test_roc_auc"
     ).reindex(index=UNET_LAYER_ORDER, columns=TIMESTEPS)
@@ -157,11 +147,17 @@ def plot_heatmap_roc_auc(df: pd.DataFrame, output_path: Path) -> None:
     colorbar.ax.set_ylabel("Test ROC-AUC", fontsize=12, labelpad=10)
     colorbar.ax.tick_params(labelsize=11)
 
-    y_labels = [
-        f"{layer} ({UNET_LAYER_METADATA[layer]['role']}, "
-        f"{str(UNET_LAYER_METADATA[layer]['spatial_res']).replace('x', '×')})"
-        for layer in UNET_LAYER_ORDER
-    ]
+    y_labels = []
+    for layer in UNET_LAYER_ORDER:
+        meta = UNET_LAYER_METADATA[layer]
+        role = str(meta["role"])
+        spatial_res = str(meta["spatial_res"]).replace("x", "×")
+        y_labels.append(f"{layer} ({role}, {spatial_res})")
+
+    x_labels = []
+    for t in TIMESTEPS:
+        x_labels.append(f"t = {t}")
+
     ax.set_title(
         "Test ROC-AUC Across U-Net Layers and Diffusion Timesteps",
         fontsize=13.5,
@@ -170,7 +166,7 @@ def plot_heatmap_roc_auc(df: pd.DataFrame, output_path: Path) -> None:
     )
     ax.set_xlabel("Diffusion Timestep", fontsize=12, labelpad=8)
     ax.set_ylabel("U-Net Block (Role, Spatial Res)", fontsize=12, labelpad=10)
-    ax.set_xticklabels([f"t = {t}" for t in TIMESTEPS], fontsize=11.5)
+    ax.set_xticklabels(x_labels, fontsize=11.5)
     ax.set_yticklabels(y_labels, rotation=0, fontsize=11)
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -180,14 +176,16 @@ def plot_heatmap_roc_auc(df: pd.DataFrame, output_path: Path) -> None:
 
 
 # Confronta con barre raggruppate encoder, decoder e bottleneck al timestep migliore.
-def plot_encoder_vs_decoder(df: pd.DataFrame, output_path: Path) -> None:
-    best_t = max(
-        TIMESTEPS,
-        key=lambda t: (
-            float(df.loc[df["timestep"] == t, "test_roc_auc"].max()),
-            float(df.loc[df["timestep"] == t, "test_roc_auc"].mean()),
-        ),
-    )
+def plot_encoder_vs_decoder(df: pd.DataFrame, output_path: Path):
+    best_t = TIMESTEPS[0]
+    best_score = (-1.0, -1.0)
+    for t in TIMESTEPS:
+        t_scores = df.loc[df["timestep"] == t, "test_roc_auc"]
+        candidate = (float(t_scores.max()), float(t_scores.mean()))
+        if candidate > best_score:
+            best_score = candidate
+            best_t = t
+
     t_df = df[df["timestep"] == best_t].set_index("layer")
 
     sns.set_theme(style="whitegrid", context="notebook")
@@ -204,9 +202,16 @@ def plot_encoder_vs_decoder(df: pd.DataFrame, output_path: Path) -> None:
 
     all_x, all_scores, all_err_low, all_err_high = [], [], [], []
     for x_pos, layers, color, label in groups:
-        scores = [float(t_df.loc[l, "test_roc_auc"]) for l in layers]
-        err_low = [max(0.0, s - float(t_df.loc[l, "roc_auc_ci_low"])) for l, s in zip(layers, scores)]
-        err_high = [max(0.0, float(t_df.loc[l, "roc_auc_ci_high"]) - s) for l, s in zip(layers, scores)]
+        scores = []
+        err_low = []
+        err_high = []
+        for layer in layers:
+            score = float(t_df.loc[layer, "test_roc_auc"])
+            ci_low = float(t_df.loc[layer, "roc_auc_ci_low"])
+            ci_high = float(t_df.loc[layer, "roc_auc_ci_high"])
+            scores.append(score)
+            err_low.append(max(0.0, score - ci_low))
+            err_high.append(max(0.0, ci_high - score))
 
         ax.bar(
             x_pos,
@@ -226,8 +231,13 @@ def plot_encoder_vs_decoder(df: pd.DataFrame, output_path: Path) -> None:
         all_err_low.extend(err_low)
         all_err_high.extend(err_high)
 
-    min_val = min(s - el for s, el in zip(all_scores, all_err_low))
-    max_val = max(s + eh for s, eh in zip(all_scores, all_err_high))
+    lower_bounds = []
+    upper_bounds = []
+    for score, el, eh in zip(all_scores, all_err_low, all_err_high):
+        lower_bounds.append(score - el)
+        upper_bounds.append(score + eh)
+    min_val = min(lower_bounds)
+    max_val = max(upper_bounds)
     y_bottom = max(0.0, min(0.5, float(np.floor((min_val - 0.05) * 20.0) / 20.0)))
     span = max(max_val - y_bottom, 0.15)
 
@@ -275,13 +285,13 @@ def plot_encoder_vs_decoder(df: pd.DataFrame, output_path: Path) -> None:
 
 
 # Valuta i 15 modelli salvati, salva il riepilogo CSV ed esporta entrambi i grafici.
-def main() -> None:
+def main():
     device = get_device()
-    rows = [
-        evaluate_model(layer=layer, timestep=t, device=device)
-        for t in TIMESTEPS
-        for layer in UNET_LAYER_ORDER
-    ]
+    rows = []
+    for t in TIMESTEPS:
+        for layer in UNET_LAYER_ORDER:
+            row = evaluate_model(layer=layer, timestep=t, device=device)
+            rows.append(row)
 
     df = pd.DataFrame(rows, columns=SUMMARY_COLUMNS)
     df = df.sort_values(by="test_roc_auc", ascending=False).reset_index(drop=True)
@@ -291,7 +301,7 @@ def main() -> None:
     df.to_csv(csv_path, index=False)
 
     print("\n=== Phase 4 Test Set Evaluation Summary ===")
-    print(df.to_string(index=False, float_format=lambda val: f"{val:.4f}"))
+    print(df.to_string(index=False, float_format="%.4f"))
     print(f"\nSaved metrics summary to: {csv_path}")
 
     heatmap_path = RESULTS_DIR / "heatmap_roc_auc.png"

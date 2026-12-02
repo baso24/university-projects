@@ -1,23 +1,16 @@
-from __future__ import annotations
-
-import argparse
 import gc
 import sys
 from pathlib import Path
-from typing import Any
 
 import pandas as pd
 import torch
 from diffusers import AutoencoderKL, DDPMScheduler, UNet2DConditionModel
 from PIL import Image
 from torch.utils.data import DataLoader, Dataset
-from torch.utils.hooks import RemovableHandle
 from torchvision import transforms
 from tqdm import tqdm
 
-_REPO_ROOT = Path(__file__).resolve().parent.parent
-if str(_REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(_REPO_ROOT))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from config import (
     DEFAULT_BATCH_SIZE,
@@ -36,37 +29,14 @@ from config import (
 )
 
 
-# Analizza gli argomenti da riga di comando per l'estrazione delle feature.
-def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(
-        description="Estrae le feature GAP dai layer della U-Net di Stable Diffusion v1.5."
-    )
-    parser.add_argument(
-        "--timesteps",
-        type=int,
-        nargs="+",
-        default=TIMESTEPS,
-        help=f"Timestep di diffusione da estrarre (default: {TIMESTEPS}).",
-    )
-    parser.add_argument(
-        "--batch-size",
-        type=int,
-        default=DEFAULT_BATCH_SIZE,
-        help=f"Dimensione del batch per il DataLoader (default: {DEFAULT_BATCH_SIZE}).",
-    )
-    return parser.parse_args()
-
-
 # Dataset PyTorch basato sul manifest che preserva l'indice globale di ogni immagine.
 class ManifestImageDataset(Dataset):
     # Inizializza metadati dei campioni e trasformazioni RGB 256x256 in [-1, 1].
-    def __init__(self, split_df: pd.DataFrame) -> None:
+    def __init__(self, split_df: pd.DataFrame):
         df_reset = split_df.reset_index(drop=True)
-        self.filepaths: list[str] = df_reset["filepath"].astype(str).tolist()
-        self.labels: list[int] = [int(v) for v in df_reset["label"].tolist()]
-        self.global_indices: list[int] = [
-            int(v) for v in df_reset["global_sample_idx"].tolist()
-        ]
+        self.filepaths = df_reset["filepath"].astype(str).tolist()
+        self.labels = df_reset["label"].astype(int).tolist()
+        self.global_indices = df_reset["global_sample_idx"].astype(int).tolist()
         self.transform = transforms.Compose(
             [
                 transforms.Resize(
@@ -83,60 +53,57 @@ class ManifestImageDataset(Dataset):
         return len(self.filepaths)
 
     # Carica e preprocessa l'immagine restituendo tensore, etichetta e indice globale.
-    def __getitem__(self, idx: int) -> tuple[torch.Tensor, int, int]:
-        raw_path = Path(self.filepaths[idx])
-        img_path = raw_path if raw_path.is_absolute() else PROJECT_ROOT / raw_path
+    def __getitem__(self, idx: int):
+        img_path = PROJECT_ROOT / self.filepaths[idx]
         with Image.open(img_path) as img:
             rgb_image = img.convert("RGB")
         return self.transform(rgb_image), self.labels[idx], self.global_indices[idx]
 
 
-# Gestore context-managed dei forward hook sui blocchi target della U-Net.
+# Hook PyTorch che calcola il Global Average Pooling di un layer e lo salva su CPU.
+class GapHook:
+    # Salva il dizionario condiviso e il nome del layer da intercettare.
+    def __init__(self, features_dict: dict, layer_name: str):
+        self.features_dict = features_dict
+        self.layer_name = layer_name
+
+    # Estrae la mappa di attivazione in uscita e salva la media spaziale su CPU.
+    def save_gap(self, module, inputs, output):
+        if isinstance(output, tuple):
+            feat = output[0]
+        else:
+            feat = output
+        gap = feat.detach().float().mean(dim=(2, 3)).cpu()
+        self.features_dict[self.layer_name] = gap
+
+
+# Gestore dei forward hook sui blocchi target della U-Net.
 class UNetHookManager:
     # Registra i forward hook su tutti i layer configurati in UNET_LAYERS.
-    def __init__(self, unet: UNet2DConditionModel) -> None:
-        self.features: dict[str, torch.Tensor] = {}
-        self._handles: list[RemovableHandle] = []
+    def __init__(self, unet: UNet2DConditionModel):
+        self.features = {}
+        self.handles = []
         named_modules = dict(unet.named_modules())
         for layer_name in UNET_LAYER_ORDER:
-            handle = named_modules[UNET_LAYERS[layer_name]].register_forward_hook(
-                self._make_hook(layer_name)
-            )
-            self._handles.append(handle)
-
-    # Costruisce la closure del forward hook per calcolare il GAP su CPU in float32.
-    def _make_hook(self, layer_name: str):
-        # Estrae la mappa di attivazione e salva il Global Average Pooling su CPU.
-        def _hook(_module: torch.nn.Module, _inputs: Any, output: Any) -> None:
-            feat = output[0] if isinstance(output, tuple) else output
-            self.features[layer_name] = feat.detach().float().mean(dim=(2, 3)).cpu()
-
-        return _hook
+            module_name = UNET_LAYERS[layer_name]
+            hook = GapHook(self.features, layer_name)
+            handle = named_modules[module_name].register_forward_hook(hook.save_gap)
+            self.handles.append(handle)
 
     # Svuota il dizionario delle feature prima del forward pass successivo.
-    def clear(self) -> None:
+    def clear(self):
         self.features.clear()
 
     # Rimuove tutti gli hook registrati e libera le feature in memoria.
-    def remove_hooks(self) -> None:
-        for handle in self._handles:
+    def remove_hooks(self):
+        for handle in self.handles:
             handle.remove()
-        self._handles.clear()
+        self.handles.clear()
         self.features.clear()
-
-    # Entra nel context manager restituendo l'istanza corrente.
-    def __enter__(self) -> UNetHookManager:
-        return self
-
-    # Rimuove automaticamente tutti gli hook all'uscita dal context manager.
-    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
-        self.remove_hooks()
 
 
 # Carica e congela VAE, scheduler DDPM e U-Net di Stable Diffusion v1.5 sul dispositivo target.
-def load_frozen_models(
-    device: torch.device,
-) -> tuple[AutoencoderKL, DDPMScheduler, UNet2DConditionModel, torch.dtype]:
+def load_frozen_models(device: torch.device):
     model_dtype = torch.float16 if device.type == "mps" else torch.float32
     print(f"[INFO] Dispositivo='{device}', dtype={model_dtype}.")
 
@@ -196,7 +163,7 @@ def extract_split(
     model_dtype: torch.dtype,
     timesteps: list[int],
     batch_size: int,
-) -> None:
+):
     dataset = ManifestImageDataset(split_df)
     dataloader = DataLoader(
         dataset,
@@ -206,10 +173,12 @@ def extract_split(
         num_workers=0,
     )
 
-    unet_chunks: dict[int, dict[str, list[torch.Tensor]]] = {
-        t: {layer_name: [] for layer_name in UNET_LAYER_ORDER} for t in timesteps
-    }
-    y_chunks: list[torch.Tensor] = []
+    unet_chunks = {}
+    for t in timesteps:
+        unet_chunks[t] = {}
+        for layer_name in UNET_LAYER_ORDER:
+            unet_chunks[t][layer_name] = []
+    y_chunks = []
     scale_factor = float(getattr(vae.config, "scaling_factor", VAE_SCALE_FACTOR))
 
     with torch.no_grad():
@@ -219,7 +188,7 @@ def extract_split(
             unit="batch",
         ):
             batch_len = int(images.shape[0])
-            global_indices_list = [int(i) for i in global_indices.tolist()]
+            global_indices_list = global_indices.tolist()
             images = images.to(device=device, dtype=model_dtype)
 
             z_0 = scale_factor * vae.encode(images).latent_dist.mean
@@ -274,8 +243,7 @@ def extract_split(
 
 
 # Coordina il caricamento dei modelli congelati e l'estrazione delle feature su tutti gli split.
-def main() -> None:
-    args = parse_args()
+def main():
     torch.manual_seed(SEED)
 
     manifest_df = pd.read_csv(MANIFEST_PATH)
@@ -284,23 +252,24 @@ def main() -> None:
     device = get_device()
     vae, scheduler, unet, model_dtype = load_frozen_models(device)
 
+    hook_manager = UNetHookManager(unet)
     try:
-        with UNetHookManager(unet) as hook_manager:
-            for split in SPLIT_SAMPLES_PER_CLASS.keys():
-                split_df = manifest_df[manifest_df["split"] == split].copy()
-                extract_split(
-                    split=split,
-                    split_df=split_df,
-                    vae=vae,
-                    scheduler=scheduler,
-                    unet=unet,
-                    hook_manager=hook_manager,
-                    device=device,
-                    model_dtype=model_dtype,
-                    timesteps=args.timesteps,
-                    batch_size=args.batch_size,
-                )
+        for split in SPLIT_SAMPLES_PER_CLASS.keys():
+            split_df = manifest_df[manifest_df["split"] == split].copy()
+            extract_split(
+                split=split,
+                split_df=split_df,
+                vae=vae,
+                scheduler=scheduler,
+                unet=unet,
+                hook_manager=hook_manager,
+                device=device,
+                model_dtype=model_dtype,
+                timesteps=TIMESTEPS,
+                batch_size=DEFAULT_BATCH_SIZE,
+            )
     finally:
+        hook_manager.remove_hooks()
         gc.collect()
         if device.type == "mps":
             torch.mps.empty_cache()

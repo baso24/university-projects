@@ -19,13 +19,11 @@ RESULTS_DIR: Path = PROJECT_ROOT / "results"
 # Riproducibilità e dispositivo di calcolo
 SEED: int = 42
 
-
-# Restituisce il dispositivo PyTorch preferito (MPS su Apple Silicon, altrimenti CPU).
+# Restituisce il dispositivo PyTorch preferito
 def get_device() -> torch.device:
     import torch
 
     return torch.device("mps" if torch.backends.mps.is_available() else "cpu")
-
 
 # Fase 1: curazione dati e manifest anti-leakage
 RAW_CSV_COLUMNS: List[str] = ["image_path", "label", "split", "lesion_id"]
@@ -89,9 +87,9 @@ MLP_ARCHITECTURES: Dict[int, Dict[str, List[int] | List[float]]] = {
 }
 MLP_LR: float = 3e-4
 MLP_WEIGHT_DECAY: float = 1e-2
-MLP_BATCH_SIZE: int = 64
+MLP_BATCH_SIZE: int = 32
 MLP_EPOCHS: int = 50
-MLP_PATIENCE: int = 12
+MLP_PATIENCE: int = 10
 
 BOOTSTRAP_N_RESAMPLES: int = 1000
 BOOTSTRAP_CI_LEVEL: float = 0.95

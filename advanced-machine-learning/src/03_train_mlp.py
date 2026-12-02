@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 import sys
 from pathlib import Path
 
@@ -10,9 +8,7 @@ from sklearn.metrics import roc_auc_score
 from sklearn.preprocessing import StandardScaler
 from torch.utils.data import DataLoader, TensorDataset
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-if str(PROJECT_ROOT) not in sys.path:
-    sys.path.insert(0, str(PROJECT_ROOT))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from config import (
     FEATURES_DIR,
@@ -29,11 +25,10 @@ from config import (
     get_device,
 )
 
-
 # Restituisce le dimensioni dei layer nascosti e i tassi di dropout per la dimensione in ingresso.
-def get_mlp_architecture(in_features: int) -> tuple[list[int], list[float]]:
+def get_mlp_architecture(in_features: int):
     cfg = MLP_ARCHITECTURES[in_features]
-    return [int(d) for d in cfg["hidden_dims"]], [float(p) for p in cfg["dropouts"]]
+    return list(cfg["hidden_dims"]), list(cfg["dropouts"])
 
 
 # Classificatore MLP binario sulle feature latenti di diffusione.
@@ -44,7 +39,7 @@ class MLPClassifier(nn.Module):
         in_features: int,
         hidden_dims: list[int],
         dropouts: list[float],
-    ) -> None:
+    ):
         super().__init__()
         layers: list[nn.Module] = []
         prev_dim = in_features
@@ -77,7 +72,7 @@ def get_model_path(layer: str, timestep: int) -> Path:
 
 
 # Reimposta in modo deterministico i seed di PyTorch, NumPy e MPS.
-def reset_seeds(seed: int, device: torch.device) -> None:
+def reset_seeds(seed: int, device: torch.device):
     torch.manual_seed(seed)
     np.random.seed(seed)
     if device.type == "mps" and hasattr(torch, "mps"):
@@ -85,11 +80,7 @@ def reset_seeds(seed: int, device: torch.device) -> None:
 
 
 # Carica i tensori X e y di uno split come array NumPy.
-def load_split_arrays(
-    split: str,
-    layer: str,
-    timestep: int,
-) -> tuple[np.ndarray, np.ndarray]:
+def load_split_arrays(split: str, layer: str, timestep: int):
     payload = torch.load(
         get_feature_path(split, layer, timestep),
         map_location="cpu",
@@ -101,11 +92,7 @@ def load_split_arrays(
 
 
 # Addestra un MLP con early stopping su val_roc_auc e salva il modello migliore.
-def train_single_experiment(
-    layer: str,
-    timestep: int,
-    device: torch.device,
-) -> dict[str, object]:
+def train_single_experiment(layer: str, timestep: int, device: torch.device):
     x_train_np, y_train_np = load_split_arrays("train", layer, timestep)
     x_val_np, y_val_np = load_split_arrays("val", layer, timestep)
 
@@ -170,9 +157,9 @@ def train_single_experiment(
         if val_auc > best_auc:
             best_auc = val_auc
             best_epoch = epoch
-            best_state_dict = {
-                k: v.detach().cpu().clone() for k, v in model.state_dict().items()
-            }
+            best_state_dict = {}
+            for key, tensor in model.state_dict().items():
+                best_state_dict[key] = tensor.detach().cpu().clone()
             patience_counter = 0
         else:
             patience_counter += 1
@@ -208,14 +195,22 @@ def train_single_experiment(
     }
 
 
+# Estrae la ROC-AUC di validation da un dizionario di riepilogo per l'ordinamento.
+def get_val_roc_auc(row: dict) -> float:
+    return float(row["val_roc_auc"])
+
+
 # Esegue tutti i 15 esperimenti in sequenza e stampa la tabella riassuntiva ordinata.
-def main() -> None:
+def main():
     device = get_device()
-    experiments = [(layer, t) for t in TIMESTEPS for layer in UNET_LAYER_ORDER]
+    experiments = []
+    for t in TIMESTEPS:
+        for layer in UNET_LAYER_ORDER:
+            experiments.append((layer, t))
 
     print(f"Avvio training MLP su device='{device}' ({len(experiments)} esperimenti, seed={SEED}).")
 
-    results: list[dict[str, object]] = []
+    results = []
     for idx, (layer, timestep) in enumerate(experiments, start=1):
         summary = train_single_experiment(layer=layer, timestep=timestep, device=device)
         results.append(summary)
@@ -233,11 +228,7 @@ def main() -> None:
         if device.type == "mps":
             torch.mps.empty_cache()
 
-    sorted_results = sorted(
-        results,
-        key=lambda row: float(row["val_roc_auc"]),
-        reverse=True,
-    )
+    sorted_results = sorted(results, key=get_val_roc_auc, reverse=True)
 
     print("\n=== Riepilogo Validation ROC-AUC (Ordine Decrescente) ===")
     print(f"{'Rank':<4} {'Layer':<8} {'t':<4} {'Dim':<5} {'Epoch':<6} {'Val ROC-AUC':<11}")
