@@ -1,12 +1,3 @@
-"""Phase 4: Test-set statistical evaluation and slide-ready visualization.
-
-Loads all 15 trained U-Net ``(layer, timestep)`` MLP checkpoints, reconstructs
-feature standardization strictly from each checkpoint's training statistics,
-evaluates test-set ROC-AUC (with 1,000-resample stratified bootstrap 95% CIs),
-balanced accuracy, and F1 score, and exports ``results/metrics_summary.csv``,
-``results/heatmap_roc_auc.png``, and ``results/encoder_vs_decoder.png``.
-"""
-
 from __future__ import annotations
 
 import importlib
@@ -30,7 +21,7 @@ for _path in (PROJECT_ROOT, SRC_DIR):
     if str(_path) not in sys.path:
         sys.path.insert(0, str(_path))
 
-from config import (  # noqa: E402
+from config import (
     BOOTSTRAP_N_RESAMPLES,
     CLASSIFICATION_THRESHOLD,
     PLOT_DPI,
@@ -42,10 +33,10 @@ from config import (  # noqa: E402
     get_device,
 )
 
-_train_mlp_module = importlib.import_module("03_train_mlp")
-MLPClassifier = _train_mlp_module.MLPClassifier
-get_checkpoint_path = _train_mlp_module.get_checkpoint_path
-get_feature_path = _train_mlp_module.get_feature_path
+_train_mlp = importlib.import_module("03_train_mlp")
+MLPClassifier = _train_mlp.MLPClassifier
+get_model_path = _train_mlp.get_model_path
+load_split_arrays = _train_mlp.load_split_arrays
 
 SUMMARY_COLUMNS: list[str] = [
     "layer",
@@ -61,137 +52,91 @@ SUMMARY_COLUMNS: list[str] = [
 ]
 
 
+# Calcola l'intervallo di confidenza al 95% del ROC-AUC tramite bootstrap stratificato.
 def stratified_bootstrap_roc_auc(
     y_true: np.ndarray,
     y_prob: np.ndarray,
     n_resamples: int = BOOTSTRAP_N_RESAMPLES,
     seed: int = SEED,
 ) -> tuple[float, float]:
-    """Compute a 95% confidence interval for ROC-AUC via stratified bootstrap.
-
-    Resamples negative (``0``) and positive (``1``) indices separately with
-    replacement to preserve the exact test-set class balance in every bootstrap
-    replicate.
-    """
     y_true_arr = np.asarray(y_true, dtype=int).reshape(-1)
     y_prob_arr = np.asarray(y_prob, dtype=np.float64).reshape(-1)
 
     idx_neg = np.where(y_true_arr == 0)[0]
     idx_pos = np.where(y_true_arr == 1)[0]
-    if len(idx_neg) == 0 or len(idx_pos) == 0:
-        raise ValueError(
-            "Both negative (0) and positive (1) samples are required for "
-            "stratified bootstrap ROC-AUC computation."
-        )
-
     rng = np.random.default_rng(seed)
-    n_neg = len(idx_neg)
-    n_pos = len(idx_pos)
     scores = np.empty(n_resamples, dtype=np.float64)
 
     for i in range(n_resamples):
-        boot_neg = rng.choice(idx_neg, size=n_neg, replace=True)
-        boot_pos = rng.choice(idx_pos, size=n_pos, replace=True)
+        boot_neg = rng.choice(idx_neg, size=len(idx_neg), replace=True)
+        boot_pos = rng.choice(idx_pos, size=len(idx_pos), replace=True)
         boot_idx = np.concatenate([boot_neg, boot_pos])
         scores[i] = roc_auc_score(y_true_arr[boot_idx], y_prob_arr[boot_idx])
 
-    ci_low = float(np.percentile(scores, 2.5))
-    ci_high = float(np.percentile(scores, 97.5))
-    return (ci_low, ci_high)
+    return float(np.percentile(scores, 2.5)), float(np.percentile(scores, 97.5))
 
 
-def evaluate_checkpoint(
+# Carica un modello MLP salvato e ne valuta le metriche sul test set senza leakage.
+def evaluate_model(
     layer: str,
     timestep: int,
     device: torch.device,
 ) -> dict[str, object]:
-    """Evaluate a single trained MLP checkpoint on the held-out test split.
-
-    Standardization parameters (``scaler_mean`` and ``scaler_scale``) are
-    loaded exclusively from the checkpoint so no statistics are ever fit on the
-    test set.
-    """
-    ckpt_path = Path(get_checkpoint_path(layer, timestep))
-    if not ckpt_path.is_file():
-        raise FileNotFoundError(
-            f"Checkpoint not found for layer='{layer}', timestep={timestep}: {ckpt_path}"
-        )
-
-    feat_path = Path(get_feature_path("test", layer, timestep))
-    if not feat_path.is_file():
-        raise FileNotFoundError(
-            f"Test feature file not found for layer='{layer}', timestep={timestep}: {feat_path}"
-        )
-
-    ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
-    feat_data = torch.load(feat_path, map_location="cpu", weights_only=False)
-
-    X_test_np = feat_data["X"].detach().cpu().numpy()
-    y_test_np = feat_data["y"].detach().cpu().numpy().astype(int).reshape(-1)
-
-    scaler_mean = np.asarray(ckpt["scaler_mean"], dtype=np.float64)
-    scaler_scale = np.asarray(ckpt["scaler_scale"], dtype=np.float64)
-    safe_scale = np.where(scaler_scale == 0.0, 1.0, scaler_scale)
-    X_test_scaled = (
-        (X_test_np.astype(np.float64) - scaler_mean) / safe_scale
-    ).astype(np.float32)
-
-    in_features = int(ckpt["in_features"])
-    hidden_dims = [int(d) for d in ckpt["hidden_dims"]]
-    dropouts = [float(p) for p in ckpt["dropouts"]]
-    model = MLPClassifier(
-        in_features=in_features,
-        hidden_dims=hidden_dims,
-        dropouts=dropouts,
+    saved = torch.load(
+        get_model_path(layer, timestep),
+        map_location="cpu",
+        weights_only=False,
     )
-    model.load_state_dict(ckpt["model_state_dict"])
-    model = model.to(device)
+    x_test_np, y_test_np = load_split_arrays("test", layer, timestep)
+
+    # Standardizza il test set esclusivamente con i parametri dello scaler salvato.
+    scaler_mean = np.asarray(saved["scaler_mean"], dtype=np.float32)
+    scaler_scale = np.asarray(saved["scaler_scale"], dtype=np.float32)
+    safe_scale = np.where(scaler_scale == 0.0, 1.0, scaler_scale)
+    x_test_scaled = ((x_test_np - scaler_mean) / safe_scale).astype(
+        np.float32, copy=False
+    )
+
+    model = MLPClassifier(
+        in_features=int(saved["in_features"]),
+        hidden_dims=[int(d) for d in saved["hidden_dims"]],
+        dropouts=[float(p) for p in saved["dropouts"]],
+    )
+    model.load_state_dict(saved["model_state_dict"])
+    model = model.to(device=device, dtype=torch.float32)
     model.eval()
 
-    X_tensor = torch.from_numpy(X_test_scaled).to(device=device, dtype=torch.float32)
+    x_tensor = torch.from_numpy(x_test_scaled).to(device=device, dtype=torch.float32)
     with torch.no_grad():
-        logits = model(X_tensor).reshape(-1)
+        logits = model(x_tensor).reshape(-1)
         probs = torch.sigmoid(logits).cpu().numpy()
 
     test_roc_auc = float(roc_auc_score(y_test_np, probs))
-    roc_auc_ci_low, roc_auc_ci_high = stratified_bootstrap_roc_auc(
-        y_test_np,
-        probs,
-        n_resamples=BOOTSTRAP_N_RESAMPLES,
-        seed=SEED,
-    )
+    ci_low, ci_high = stratified_bootstrap_roc_auc(y_test_np, probs)
     y_pred = (probs >= CLASSIFICATION_THRESHOLD).astype(int)
-    balanced_accuracy = float(balanced_accuracy_score(y_test_np, y_pred))
-    f1 = float(f1_score(y_test_np, y_pred))
+
+    if device.type == "mps":
+        torch.mps.empty_cache()
 
     return {
-        "layer": str(ckpt.get("layer", layer)),
-        "timestep": int(ckpt.get("timestep", timestep)),
-        "in_features": in_features,
-        "best_epoch": int(ckpt["best_epoch"]),
-        "val_roc_auc": float(ckpt["best_val_roc_auc"]),
+        "layer": layer,
+        "timestep": int(timestep),
+        "in_features": int(saved["in_features"]),
+        "best_epoch": int(saved["best_epoch"]),
+        "val_roc_auc": float(saved["best_val_roc_auc"]),
         "test_roc_auc": test_roc_auc,
-        "roc_auc_ci_low": roc_auc_ci_low,
-        "roc_auc_ci_high": roc_auc_ci_high,
-        "balanced_accuracy": balanced_accuracy,
-        "f1_score": f1,
+        "roc_auc_ci_low": ci_low,
+        "roc_auc_ci_high": ci_high,
+        "balanced_accuracy": float(balanced_accuracy_score(y_test_np, y_pred)),
+        "f1_score": float(f1_score(y_test_np, y_pred)),
     }
 
 
-def _format_layer_label(layer: str) -> str:
-    """Format a readable y-axis label using ``UNET_LAYER_METADATA``."""
-    meta = UNET_LAYER_METADATA[layer]
-    role = str(meta["role"])
-    spatial_res = str(meta["spatial_res"]).replace("x", "×")
-    return f"{layer} ({role}, {spatial_res})"
-
-
+# Genera la heatmap 5x3 del Test ROC-AUC per blocco U-Net e timestep.
 def plot_heatmap_roc_auc(df: pd.DataFrame, output_path: Path) -> None:
-    """Plot a 5x3 U-Net layer-by-timestep Test ROC-AUC heatmap."""
-    matrix = (
-        df.pivot(index="layer", columns="timestep", values="test_roc_auc")
-        .reindex(index=UNET_LAYER_ORDER, columns=TIMESTEPS)
-    )
+    matrix = df.pivot(
+        index="layer", columns="timestep", values="test_roc_auc"
+    ).reindex(index=UNET_LAYER_ORDER, columns=TIMESTEPS)
 
     sns.set_theme(style="white", context="notebook")
     fig, ax = plt.subplots(figsize=(9.5, 5.8))
@@ -209,13 +154,14 @@ def plot_heatmap_roc_auc(df: pd.DataFrame, output_path: Path) -> None:
     )
 
     colorbar = heatmap.collections[0].colorbar
-    if colorbar is not None:
-        colorbar.ax.set_ylabel("Test ROC-AUC", fontsize=12, labelpad=10)
-        colorbar.ax.tick_params(labelsize=11)
+    colorbar.ax.set_ylabel("Test ROC-AUC", fontsize=12, labelpad=10)
+    colorbar.ax.tick_params(labelsize=11)
 
-    y_labels = [_format_layer_label(layer) for layer in UNET_LAYER_ORDER]
-    x_labels = [f"t = {t}" for t in TIMESTEPS]
-
+    y_labels = [
+        f"{layer} ({UNET_LAYER_METADATA[layer]['role']}, "
+        f"{str(UNET_LAYER_METADATA[layer]['spatial_res']).replace('x', '×')})"
+        for layer in UNET_LAYER_ORDER
+    ]
     ax.set_title(
         "Test ROC-AUC Across U-Net Layers and Diffusion Timesteps",
         fontsize=13.5,
@@ -224,7 +170,7 @@ def plot_heatmap_roc_auc(df: pd.DataFrame, output_path: Path) -> None:
     )
     ax.set_xlabel("Diffusion Timestep", fontsize=12, labelpad=8)
     ax.set_ylabel("U-Net Block (Role, Spatial Res)", fontsize=12, labelpad=10)
-    ax.set_xticklabels(x_labels, fontsize=11.5)
+    ax.set_xticklabels([f"t = {t}" for t in TIMESTEPS], fontsize=11.5)
     ax.set_yticklabels(y_labels, rotation=0, fontsize=11)
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -233,8 +179,8 @@ def plot_heatmap_roc_auc(df: pd.DataFrame, output_path: Path) -> None:
     plt.close(fig)
 
 
+# Confronta con barre raggruppate encoder, decoder e bottleneck al timestep migliore.
 def plot_encoder_vs_decoder(df: pd.DataFrame, output_path: Path) -> None:
-    """Plot grouped bars comparing symmetric Encoder vs Decoder pairs at best ``t*``."""
     best_t = max(
         TIMESTEPS,
         key=lambda t: (
@@ -242,95 +188,53 @@ def plot_encoder_vs_decoder(df: pd.DataFrame, output_path: Path) -> None:
             float(df.loc[df["timestep"] == t, "test_roc_auc"].mean()),
         ),
     )
-
     t_df = df[df["timestep"] == best_t].set_index("layer")
-
-    def _stats(layer: str) -> tuple[float, float, float]:
-        row = t_df.loc[layer]
-        score = float(row["test_roc_auc"])
-        ci_low = float(row["roc_auc_ci_low"])
-        ci_high = float(row["roc_auc_ci_high"])
-        err_low = max(0.0, score - ci_low)
-        err_high = max(0.0, ci_high - score)
-        return score, err_low, err_high
-
-    enc_layers = ["down0", "down2"]
-    dec_layers = ["up3", "up1"]
-    mid_layer = "mid"
-
-    enc_scores, enc_err_low, enc_err_high = zip(*[_stats(l) for l in enc_layers])
-    dec_scores, dec_err_low, dec_err_high = zip(*[_stats(l) for l in dec_layers])
-    mid_score, mid_err_low, mid_err_high = _stats(mid_layer)
 
     sns.set_theme(style="whitegrid", context="notebook")
     fig, ax = plt.subplots(figsize=(9.2, 5.8))
 
     group_centers = np.array([0.0, 1.0, 2.0])
     bar_width = 0.30
-
-    enc_x = group_centers[:2] - bar_width / 2.0
-    dec_x = group_centers[:2] + bar_width / 2.0
-    mid_x = np.array([group_centers[2]])
-
+    groups = [
+        (group_centers[:2] - bar_width / 2.0, ["down0", "down2"], "#0072B2", "Encoder (down0, down2)"),
+        (group_centers[:2] + bar_width / 2.0, ["up3", "up1"], "#D55E00", "Decoder (up3, up1)"),
+        (np.array([group_centers[2]]), ["mid"], "#009E73", "Bottleneck (mid)"),
+    ]
     error_kw = {"elinewidth": 1.6, "ecolor": "#222222", "capthick": 1.6}
 
-    ax.bar(
-        enc_x,
-        enc_scores,
-        width=bar_width,
-        color="#0072B2",
-        edgecolor="#1A1A1A",
-        linewidth=0.7,
-        yerr=[enc_err_low, enc_err_high],
-        capsize=5,
-        error_kw=error_kw,
-        label="Encoder (down0, down2)",
-        zorder=3,
-    )
-    ax.bar(
-        dec_x,
-        dec_scores,
-        width=bar_width,
-        color="#D55E00",
-        edgecolor="#1A1A1A",
-        linewidth=0.7,
-        yerr=[dec_err_low, dec_err_high],
-        capsize=5,
-        error_kw=error_kw,
-        label="Decoder (up3, up1)",
-        zorder=3,
-    )
-    ax.bar(
-        mid_x,
-        [mid_score],
-        width=bar_width,
-        color="#009E73",
-        edgecolor="#1A1A1A",
-        linewidth=0.7,
-        yerr=[[mid_err_low], [mid_err_high]],
-        capsize=5,
-        error_kw=error_kw,
-        label="Bottleneck (mid)",
-        zorder=3,
-    )
+    all_x, all_scores, all_err_low, all_err_high = [], [], [], []
+    for x_pos, layers, color, label in groups:
+        scores = [float(t_df.loc[l, "test_roc_auc"]) for l in layers]
+        err_low = [max(0.0, s - float(t_df.loc[l, "roc_auc_ci_low"])) for l, s in zip(layers, scores)]
+        err_high = [max(0.0, float(t_df.loc[l, "roc_auc_ci_high"]) - s) for l, s in zip(layers, scores)]
 
-    all_scores = list(enc_scores) + list(dec_scores) + [mid_score]
-    all_err_low = list(enc_err_low) + list(dec_err_low) + [mid_err_low]
-    all_err_high = list(enc_err_high) + list(dec_err_high) + [mid_err_high]
-    all_x = list(enc_x) + list(dec_x) + list(mid_x)
+        ax.bar(
+            x_pos,
+            scores,
+            width=bar_width,
+            color=color,
+            edgecolor="#1A1A1A",
+            linewidth=0.7,
+            yerr=[err_low, err_high],
+            capsize=5,
+            error_kw=error_kw,
+            label=label,
+            zorder=3,
+        )
+        all_x.extend(x_pos)
+        all_scores.extend(scores)
+        all_err_low.extend(err_low)
+        all_err_high.extend(err_high)
 
     min_val = min(s - el for s, el in zip(all_scores, all_err_low))
     max_val = max(s + eh for s, eh in zip(all_scores, all_err_high))
-
     y_bottom = max(0.0, min(0.5, float(np.floor((min_val - 0.05) * 20.0) / 20.0)))
     span = max(max_val - y_bottom, 0.15)
-    text_offset = 0.025 * span
-    y_top = max_val + 0.18 * span
 
     for x_pos, score, eh in zip(all_x, all_scores, all_err_high):
         ax.text(
             x_pos,
-            score + eh + text_offset,
+            score + eh + 0.025 * span,
             f"{score:.3f}",
             ha="center",
             va="bottom",
@@ -339,14 +243,10 @@ def plot_encoder_vs_decoder(df: pd.DataFrame, output_path: Path) -> None:
             color="#1A1A1A",
         )
 
-    ax.set_ylim(y_bottom, y_top)
+    ax.set_ylim(y_bottom, max_val + 0.18 * span)
     ax.set_xticks(group_centers)
     ax.set_xticklabels(
-        [
-            "32×32\n(down0 vs up3)",
-            "8×8\n(down2 vs up1)",
-            "4×4\n(mid)",
-        ],
+        ["32×32\n(down0 vs up3)", "8×8\n(down2 vs up1)", "4×4\n(mid)"],
         fontsize=11.5,
     )
     ax.tick_params(axis="y", labelsize=11)
@@ -360,7 +260,6 @@ def plot_encoder_vs_decoder(df: pd.DataFrame, output_path: Path) -> None:
     )
     ax.grid(axis="x", visible=False)
     ax.grid(axis="y", linestyle=":", alpha=0.6, zorder=0)
-
     ax.legend(
         loc="upper center",
         bbox_to_anchor=(0.5, -0.17),
@@ -375,16 +274,13 @@ def plot_encoder_vs_decoder(df: pd.DataFrame, output_path: Path) -> None:
     plt.close(fig)
 
 
+# Valuta i 15 modelli salvati, salva il riepilogo CSV ed esporta entrambi i grafici.
 def main() -> None:
-    """Evaluate all 15 trained U-Net probes on the test set and generate summary outputs."""
     device = get_device()
-    experiments: list[tuple[str, int]] = [
-        (layer, t) for t in TIMESTEPS for layer in UNET_LAYER_ORDER
-    ]
-
-    rows: list[dict[str, object]] = [
-        evaluate_checkpoint(layer=layer, timestep=timestep, device=device)
-        for layer, timestep in experiments
+    rows = [
+        evaluate_model(layer=layer, timestep=t, device=device)
+        for t in TIMESTEPS
+        for layer in UNET_LAYER_ORDER
     ]
 
     df = pd.DataFrame(rows, columns=SUMMARY_COLUMNS)

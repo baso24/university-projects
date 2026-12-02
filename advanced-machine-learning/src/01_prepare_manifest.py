@@ -1,11 +1,3 @@
-"""Phase 1: Prepare balanced, integrity-verified, leakage-free dataset manifest.
-
-Reads ``data/raw/labels.csv`` using only the required metadata columns, filters
-to binary dermatoscopic classes (MEL -> 1, NV -> 0), validates image integrity
-on disk, performs reproducible stratified sampling per split, verifies zero
-lesion_id/filepath leakage across splits, and writes ``data/manifest.csv``.
-"""
-
 from __future__ import annotations
 
 import sys
@@ -19,7 +11,7 @@ _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
-from config import (  # noqa: E402
+from config import (
     LABEL_MAP,
     MANIFEST_COLUMNS,
     MANIFEST_PATH,
@@ -33,14 +25,14 @@ from config import (  # noqa: E402
 )
 
 
+# Verifica che il file esista, sia un'immagine integra e sia convertibile in RGB.
 def validate_image(path: Path) -> bool:
-    """Return True if ``path`` exists, is a valid image, and converts to RGB."""
     if not path.is_file():
         return False
     try:
         with Image.open(path) as img:
             img.verify()
-        # Pillow requires re-opening the file after .verify() before pixel decoding.
+        # Pillow richiede di riaprire il file dopo .verify() prima di decodificare i pixel.
         with Image.open(path) as img:
             img.convert("RGB")
     except (OSError, UnidentifiedImageError, ValueError):
@@ -48,24 +40,17 @@ def validate_image(path: Path) -> bool:
     return True
 
 
+# Carica il CSV grezzo, filtra le classi target e mappa le etichette in interi.
 def load_and_filter_raw_labels() -> pd.DataFrame:
-    """Load raw metadata CSV, filter to ``TARGET_CLASSES``, and map labels to int."""
-    if not RAW_LABELS_CSV.is_file():
-        raise FileNotFoundError(
-            f"Raw labels CSV not found at {RAW_LABELS_CSV}. "
-            "Please place the dataset under data/raw/ before running this script."
-        )
-
     df = pd.read_csv(RAW_LABELS_CSV, usecols=RAW_CSV_COLUMNS)
     filtered = df[df["label"].isin(TARGET_CLASSES)].copy()
     filtered["label"] = filtered["label"].map(LABEL_MAP).astype(int)
     return filtered
 
 
+# Campiona in modo stratificato e riproducibile record con immagini valide per ogni split e classe.
 def sample_stratified_valid_records(df: pd.DataFrame) -> pd.DataFrame:
-    """Sample balanced, integrity-verified records per ``(split, label)`` stratum."""
     selected_records: list[dict[str, object]] = []
-    total_skipped = 0
 
     for split, target_count in SPLIT_SAMPLES_PER_CLASS.items():
         for class_name in TARGET_CLASSES:
@@ -74,63 +59,47 @@ def sample_stratified_valid_records(df: pd.DataFrame) -> pd.DataFrame:
             shuffled = group.sample(frac=1.0, random_state=SEED)
 
             collected: list[dict[str, object]] = []
-            skipped = 0
-
-            with tqdm(
+            for row in tqdm(
                 shuffled.itertuples(index=False),
                 total=len(shuffled),
                 desc=f"Validating {split}/{class_name}",
                 unit="img",
-            ) as pbar:
-                for row in pbar:
-                    disk_path = RAW_DATA_DIR / str(row.image_path)
-                    if not validate_image(disk_path):
-                        skipped += 1
-                        continue
+            ):
+                disk_path = RAW_DATA_DIR / str(row.image_path)
+                if not validate_image(disk_path):
+                    continue
 
-                    rel_filepath = disk_path.relative_to(PROJECT_ROOT).as_posix()
-                    collected.append(
-                        {
-                            "filepath": rel_filepath,
-                            "label": label_int,
-                            "split": split,
-                            "lesion_id": row.lesion_id,
-                        }
-                    )
-                    if len(collected) >= target_count:
-                        break
-
-            total_skipped += skipped
-            if skipped > 0:
-                print(
-                    f"[WARNING] Skipped {skipped} missing/corrupt image(s) in "
-                    f"split='{split}', class='{class_name}'."
+                collected.append(
+                    {
+                        "filepath": disk_path.relative_to(PROJECT_ROOT).as_posix(),
+                        "label": label_int,
+                        "split": split,
+                        "lesion_id": row.lesion_id,
+                    }
                 )
+                if len(collected) >= target_count:
+                    break
 
             if len(collected) < target_count:
                 raise ValueError(
                     f"Insufficient valid images for split='{split}', class='{class_name}': "
-                    f"collected {len(collected)} of {target_count} required "
-                    f"(candidates={len(shuffled)}, skipped={skipped})."
+                    f"collected {len(collected)} of {target_count} required."
                 )
 
             selected_records.extend(collected)
 
-    if total_skipped > 0:
-        print(f"Total skipped missing/corrupt images: {total_skipped}")
-
     return pd.DataFrame(selected_records)
 
 
+# Estrae gli ID lesione non nulli e non vuoti per uno split specifico.
 def _extract_non_null_lesion_ids(df: pd.DataFrame, split: str) -> set[str]:
-    """Extract non-empty stripped ``lesion_id`` strings for a given split."""
     series = df.loc[df["split"] == split, "lesion_id"]
     non_null = series[series.notna()].astype(str).str.strip()
     return {lid for lid in non_null if lid}
 
 
+# Verifica l'assenza di sovrapposizioni di lesion_id e filepath tra gli split.
 def verify_anti_leakage(manifest_df: pd.DataFrame) -> None:
-    """Assert zero ``lesion_id`` and ``filepath`` overlap across splits."""
     set_train = _extract_non_null_lesion_ids(manifest_df, "train")
     set_val = _extract_non_null_lesion_ids(manifest_df, "val")
     set_test = _extract_non_null_lesion_ids(manifest_df, "test")
@@ -149,8 +118,8 @@ def verify_anti_leakage(manifest_df: pd.DataFrame) -> None:
     assert manifest_df["filepath"].is_unique, "Manifest contains duplicate filepaths."
 
 
+# Salva il manifest su disco e stampa il riepilogo per split e classe.
 def save_manifest_and_report(manifest_df: pd.DataFrame) -> None:
-    """Save ``MANIFEST_COLUMNS`` to ``MANIFEST_PATH`` and print split/class summary."""
     MANIFEST_PATH.parent.mkdir(parents=True, exist_ok=True)
     output_df = manifest_df[MANIFEST_COLUMNS]
     output_df.to_csv(MANIFEST_PATH, index=False)
@@ -166,15 +135,11 @@ def save_manifest_and_report(manifest_df: pd.DataFrame) -> None:
         parts = " / ".join(f"{counts[cls_name]} {cls_name}" for cls_name in TARGET_CLASSES)
         print(f"  {split}: {parts} (total: {len(split_df)})")
 
-    try:
-        output_display = MANIFEST_PATH.relative_to(PROJECT_ROOT).as_posix()
-    except ValueError:
-        output_display = str(MANIFEST_PATH)
-    print(f"Saved manifest to: {output_display}")
+    print(f"Saved manifest to: {MANIFEST_PATH.relative_to(PROJECT_ROOT).as_posix()}")
 
 
+# Esegue la preparazione completa del manifest.
 def main() -> None:
-    """Execute Phase 1 manifest preparation."""
     raw_df = load_and_filter_raw_labels()
     manifest_df = sample_stratified_valid_records(raw_df)
     verify_anti_leakage(manifest_df)
