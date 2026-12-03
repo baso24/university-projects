@@ -2,7 +2,6 @@ import gc
 import sys
 from pathlib import Path
 
-import pandas as pd
 import torch
 from diffusers import AutoencoderKL, DDPMScheduler, UNet2DConditionModel
 from PIL import Image
@@ -13,14 +12,15 @@ from tqdm import tqdm
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from config import (
+    DATASET_DIR,
     DEFAULT_BATCH_SIZE,
     FEATURES_DIR,
     IMAGE_SIZE,
-    MANIFEST_PATH,
-    PROJECT_ROOT,
+    LABEL_MAP,
     SD_MODEL_ID,
     SEED,
     SPLIT_SAMPLES_PER_CLASS,
+    TARGET_CLASSES,
     TIMESTEPS,
     UNET_LAYER_ORDER,
     UNET_LAYERS,
@@ -29,14 +29,26 @@ from config import (
 )
 
 
-# Dataset PyTorch basato sul manifest che preserva l'indice globale di ogni immagine.
-class ManifestImageDataset(Dataset):
-    # Inizializza metadati dei campioni e trasformazioni RGB 256x256 in [-1, 1].
-    def __init__(self, split_df: pd.DataFrame):
-        df_reset = split_df.reset_index(drop=True)
-        self.filepaths = df_reset["filepath"].astype(str).tolist()
-        self.labels = df_reset["label"].astype(int).tolist()
-        self.global_indices = df_reset["global_sample_idx"].astype(int).tolist()
+# Dataset PyTorch che carica direttamente le immagini da data/dataset/{split}/{classe}/.
+class SplitImageDataset(Dataset):
+    # Scansiona le cartelle delle classi in ordine deterministico e prepara le trasformazioni 256x256.
+    def __init__(self, split_dir: Path, start_idx: int):
+        self.filepaths = []
+        self.labels = []
+        self.global_indices = []
+
+        current_idx = start_idx
+        for class_name in TARGET_CLASSES:
+            class_dir = split_dir / class_name
+            label_int = LABEL_MAP[class_name]
+            image_files = sorted(class_dir.iterdir())
+            for img_path in image_files:
+                if img_path.is_file() and not img_path.name.startswith("."):
+                    self.filepaths.append(img_path)
+                    self.labels.append(label_int)
+                    self.global_indices.append(current_idx)
+                    current_idx += 1
+
         self.transform = transforms.Compose(
             [
                 transforms.Resize(
@@ -54,8 +66,7 @@ class ManifestImageDataset(Dataset):
 
     # Carica e preprocessa l'immagine restituendo tensore, etichetta e indice globale.
     def __getitem__(self, idx: int):
-        img_path = PROJECT_ROOT / self.filepaths[idx]
-        with Image.open(img_path) as img:
+        with Image.open(self.filepaths[idx]) as img:
             rgb_image = img.convert("RGB")
         return self.transform(rgb_image), self.labels[idx], self.global_indices[idx]
 
@@ -154,7 +165,8 @@ def generate_batch_noise(
 # Esegue l'estrazione delle feature U-Net per uno split e salva i file .pt per timestep e layer.
 def extract_split(
     split: str,
-    split_df: pd.DataFrame,
+    split_dir: Path,
+    start_idx: int,
     vae: AutoencoderKL,
     scheduler: DDPMScheduler,
     unet: UNet2DConditionModel,
@@ -163,8 +175,8 @@ def extract_split(
     model_dtype: torch.dtype,
     timesteps: list[int],
     batch_size: int,
-):
-    dataset = ManifestImageDataset(split_df)
+) -> int:
+    dataset = SplitImageDataset(split_dir, start_idx=start_idx)
     dataloader = DataLoader(
         dataset,
         batch_size=batch_size,
@@ -236,29 +248,30 @@ def extract_split(
                 out_dir / f"{split}_{layer_name}.pt",
             )
 
+    num_samples = len(dataset)
     del unet_chunks, y_chunks, y_tensor
     gc.collect()
     if device.type == "mps":
         torch.mps.empty_cache()
+    return num_samples
 
 
-# Coordina il caricamento dei modelli congelati e l'estrazione delle feature su tutti gli split.
-def main():
+
+if __name__ == "__main__":
     torch.manual_seed(SEED)
-
-    manifest_df = pd.read_csv(MANIFEST_PATH)
-    manifest_df["global_sample_idx"] = manifest_df.index.astype(int)
 
     device = get_device()
     vae, scheduler, unet, model_dtype = load_frozen_models(device)
 
     hook_manager = UNetHookManager(unet)
     try:
+        current_idx = 0
         for split in SPLIT_SAMPLES_PER_CLASS.keys():
-            split_df = manifest_df[manifest_df["split"] == split].copy()
-            extract_split(
+            split_dir = DATASET_DIR / split
+            num_samples = extract_split(
                 split=split,
-                split_df=split_df,
+                split_dir=split_dir,
+                start_idx=current_idx,
                 vae=vae,
                 scheduler=scheduler,
                 unet=unet,
@@ -268,12 +281,10 @@ def main():
                 timesteps=TIMESTEPS,
                 batch_size=DEFAULT_BATCH_SIZE,
             )
+            current_idx += num_samples
     finally:
         hook_manager.remove_hooks()
         gc.collect()
         if device.type == "mps":
             torch.mps.empty_cache()
 
-
-if __name__ == "__main__":
-    main()

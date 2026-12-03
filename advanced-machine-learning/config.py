@@ -9,14 +9,12 @@ if TYPE_CHECKING:
 # Percorsi del progetto
 PROJECT_ROOT: Path = Path(__file__).resolve().parent
 DATA_DIR: Path = PROJECT_ROOT / "data"
-RAW_DATA_DIR: Path = DATA_DIR / "raw"
-RAW_LABELS_CSV: Path = RAW_DATA_DIR / "labels.csv"
-MANIFEST_PATH: Path = DATA_DIR / "manifest.csv"
+DATASET_DIR: Path = DATA_DIR / "dataset"
 FEATURES_DIR: Path = PROJECT_ROOT / "extracted_features"
 MODELS_DIR: Path = PROJECT_ROOT / "models"
 RESULTS_DIR: Path = PROJECT_ROOT / "results"
 
-# Riproducibilità e dispositivo di calcolo
+# Seed per riproducibilità
 SEED: int = 42
 
 # Restituisce il dispositivo PyTorch preferito
@@ -25,12 +23,10 @@ def get_device() -> torch.device:
 
     return torch.device("mps" if torch.backends.mps.is_available() else "cpu")
 
-# Fase 1: curazione dati e manifest anti-leakage
-RAW_CSV_COLUMNS: List[str] = ["image_path", "label", "split", "lesion_id"]
+# Dataset e classi target
 TARGET_CLASSES: List[str] = ["MEL", "NV"]
 LABEL_MAP: Dict[str, int] = {"MEL": 1, "NV": 0}
 SPLIT_SAMPLES_PER_CLASS: Dict[str, int] = {"train": 1500, "val": 250, "test": 250}
-MANIFEST_COLUMNS: List[str] = ["filepath", "label", "split"]
 
 # Fase 2: Stable Diffusion v1.5 ed estrazione feature dai layer della U-Net
 SD_MODEL_ID: str = "runwayml/stable-diffusion-v1-5"
@@ -92,6 +88,5 @@ MLP_EPOCHS: int = 50
 MLP_PATIENCE: int = 10
 
 BOOTSTRAP_N_RESAMPLES: int = 1000
-BOOTSTRAP_CI_LEVEL: float = 0.95
 CLASSIFICATION_THRESHOLD: float = 0.5
 PLOT_DPI: int = 300

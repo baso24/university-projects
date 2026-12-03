@@ -25,15 +25,16 @@ from config import (
     get_device,
 )
 
+
 # Restituisce le dimensioni dei layer nascosti e i tassi di dropout per la dimensione in ingresso.
 def get_mlp_architecture(in_features: int):
     cfg = MLP_ARCHITECTURES[in_features]
     return list(cfg["hidden_dims"]), list(cfg["dropouts"])
 
 
-# Classificatore MLP binario sulle feature latenti di diffusione.
+# Classificatore MLP binario sulle feature latenti di diffusione con uscita in probabilità.
 class MLPClassifier(nn.Module):
-    # Inizializza i blocchi Linear-LayerNorm-GELU-Dropout e il layer lineare finale.
+    # Inizializza i blocchi Linear-LayerNorm-GELU-Dropout, il layer finale e la Sigmoid.
     def __init__(
         self,
         in_features: int,
@@ -54,9 +55,10 @@ class MLPClassifier(nn.Module):
             )
             prev_dim = hidden_dim
         layers.append(nn.Linear(hidden_dims[-1], 1))
+        layers.append(nn.Sigmoid())
         self.net = nn.Sequential(*layers)
 
-    # Calcola i logit scalari di forma (batch_size,).
+    # Calcola le probabilità predette di forma (batch_size,).
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         return self.net(x).squeeze(-1)
 
@@ -91,7 +93,7 @@ def load_split_arrays(split: str, layer: str, timestep: int):
     return x_np, y_np
 
 
-# Addestra un MLP con early stopping su val_roc_auc e salva il modello migliore.
+# Addestra un MLP con BCELoss ed early stopping su val_roc_auc e salva il modello migliore.
 def train_single_experiment(layer: str, timestep: int, device: torch.device):
     x_train_np, y_train_np = load_split_arrays("train", layer, timestep)
     x_val_np, y_val_np = load_split_arrays("val", layer, timestep)
@@ -125,7 +127,7 @@ def train_single_experiment(layer: str, timestep: int, device: torch.device):
         dropouts=dropouts,
     ).to(device=device, dtype=torch.float32)
 
-    criterion = nn.BCEWithLogitsLoss()
+    criterion = nn.BCELoss()
     optimizer = torch.optim.AdamW(
         model.parameters(),
         lr=MLP_LR,
@@ -144,13 +146,14 @@ def train_single_experiment(layer: str, timestep: int, device: torch.device):
             batch_y = batch_y.to(device=device, dtype=torch.float32)
 
             optimizer.zero_grad()
-            loss = criterion(model(batch_x), batch_y)
+            probs = model(batch_x)
+            loss = criterion(probs, batch_y)
             loss.backward()
             optimizer.step()
 
         model.eval()
         with torch.no_grad():
-            val_probs = torch.sigmoid(model(x_val_tensor)).detach().cpu().numpy()
+            val_probs = model(x_val_tensor).detach().cpu().numpy()
 
         val_auc = float(roc_auc_score(y_val_np, val_probs))
 
@@ -201,7 +204,7 @@ def get_val_roc_auc(row: dict) -> float:
 
 
 # Esegue tutti i 15 esperimenti in sequenza e stampa la tabella riassuntiva ordinata.
-def main():
+if __name__ == "__main__":
     device = get_device()
     experiments = []
     for t in TIMESTEPS:
@@ -242,7 +245,3 @@ def main():
             f"{int(row['best_epoch']):<6} "
             f"{float(row['val_roc_auc']):.4f}"
         )
-
-
-if __name__ == "__main__":
-    main()

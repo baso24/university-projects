@@ -1,4 +1,3 @@
-import importlib
 import sys
 from pathlib import Path
 
@@ -26,11 +25,7 @@ from config import (
     UNET_LAYER_ORDER,
     get_device,
 )
-
-_train_mlp = importlib.import_module("03_train_mlp")
-MLPClassifier = _train_mlp.MLPClassifier
-get_model_path = _train_mlp.get_model_path
-load_split_arrays = _train_mlp.load_split_arrays
+from train_mlp import MLPClassifier, get_model_path, load_split_arrays
 
 SUMMARY_COLUMNS: list[str] = [
     "layer",
@@ -98,8 +93,7 @@ def evaluate_model(layer: str, timestep: int, device: torch.device):
 
     x_tensor = torch.from_numpy(x_test_scaled).to(device=device, dtype=torch.float32)
     with torch.no_grad():
-        logits = model(x_tensor).reshape(-1)
-        probs = torch.sigmoid(logits).cpu().numpy()
+        probs = model(x_tensor).reshape(-1).cpu().numpy()
 
     test_roc_auc = float(roc_auc_score(y_test_np, probs))
     ci_low, ci_high = stratified_bootstrap_roc_auc(y_test_np, probs)
@@ -160,6 +154,66 @@ def plot_heatmap_roc_auc(df: pd.DataFrame, output_path: Path):
 
     ax.set_title(
         "Test ROC-AUC Across U-Net Layers and Diffusion Timesteps",
+        fontsize=13.5,
+        fontweight="bold",
+        pad=14,
+    )
+    ax.set_xlabel("Diffusion Timestep", fontsize=12, labelpad=8)
+    ax.set_ylabel("U-Net Block (Role, Spatial Res)", fontsize=12, labelpad=10)
+    ax.set_xticklabels(x_labels, fontsize=11.5)
+    ax.set_yticklabels(y_labels, rotation=0, fontsize=11)
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    plt.tight_layout()
+    fig.savefig(output_path, dpi=PLOT_DPI, bbox_inches="tight")
+    plt.close(fig)
+
+
+# Genera la heatmap 5x3 della Test Accuracy (%) per blocco U-Net e timestep.
+def plot_heatmap_accuracy(df: pd.DataFrame, output_path: Path):
+    matrix = df.pivot(
+        index="layer", columns="timestep", values="balanced_accuracy"
+    ).reindex(index=UNET_LAYER_ORDER, columns=TIMESTEPS) * 100.0
+
+    # Formatta le annotazioni di ciascuna cella in percentuale (es. 78.8%).
+    annot_matrix = matrix.copy().astype(str)
+    for row_label in matrix.index:
+        for col_label in matrix.columns:
+            value = float(matrix.loc[row_label, col_label])
+            annot_matrix.loc[row_label, col_label] = f"{value:.1f}%"
+
+    sns.set_theme(style="white", context="notebook")
+    fig, ax = plt.subplots(figsize=(9.5, 5.8))
+
+    heatmap = sns.heatmap(
+        matrix,
+        annot=annot_matrix,
+        fmt="",
+        cmap="YlGnBu",
+        linewidths=0.8,
+        linecolor="white",
+        annot_kws={"size": 12, "weight": "bold"},
+        cbar_kws={"label": "Test Accuracy (%)"},
+        ax=ax,
+    )
+
+    colorbar = heatmap.collections[0].colorbar
+    colorbar.ax.set_ylabel("Test Accuracy (%)", fontsize=12, labelpad=10)
+    colorbar.ax.tick_params(labelsize=11)
+
+    y_labels = []
+    for layer in UNET_LAYER_ORDER:
+        meta = UNET_LAYER_METADATA[layer]
+        role = str(meta["role"])
+        spatial_res = str(meta["spatial_res"]).replace("x", "×")
+        y_labels.append(f"{layer} ({role}, {spatial_res})")
+
+    x_labels = []
+    for t in TIMESTEPS:
+        x_labels.append(f"t = {t}")
+
+    ax.set_title(
+        "Test Accuracy (%) Across U-Net Layers and Diffusion Timesteps",
         fontsize=13.5,
         fontweight="bold",
         pad=14,
@@ -284,8 +338,8 @@ def plot_encoder_vs_decoder(df: pd.DataFrame, output_path: Path):
     plt.close(fig)
 
 
-# Valuta i 15 modelli salvati, salva il riepilogo CSV ed esporta entrambi i grafici.
-def main():
+# Valuta i 15 modelli salvati, salva il riepilogo CSV ed esporta i grafici.
+if __name__ == "__main__":
     device = get_device()
     rows = []
     for t in TIMESTEPS:
@@ -308,10 +362,10 @@ def main():
     plot_heatmap_roc_auc(df, heatmap_path)
     print(f"Saved heatmap plot to: {heatmap_path}")
 
+    acc_heatmap_path = RESULTS_DIR / "heatmap_accuracy.png"
+    plot_heatmap_accuracy(df, acc_heatmap_path)
+    print(f"Saved accuracy heatmap plot to: {acc_heatmap_path}")
+
     enc_dec_path = RESULTS_DIR / "encoder_vs_decoder.png"
     plot_encoder_vs_decoder(df, enc_dec_path)
     print(f"Saved encoder vs decoder plot to: {enc_dec_path}")
-
-
-if __name__ == "__main__":
-    main()
