@@ -1,4 +1,4 @@
-"""Configurazione centrale di percorsi, metadati documentali e modelli."""
+# Configurazione centrale di percorsi, metadati documentali e modelli.
 
 from pathlib import Path
 from typing import Literal, TypedDict
@@ -18,12 +18,10 @@ CHROMA_DIR: Path = DATA_DIR / "chroma_db"
 
 
 class DocMetadata(TypedDict):
-    """Metadati associati a ciascun documento PDF del registro."""
-
+    # Metadati associati a ciascun documento PDF del registro.
     source_doc: str
     livello: Literal["magistrale", "triennale", "trasversale"]
     skip_pages: int
-    keep_whole: bool
 
 
 DOC_REGISTRY: dict[str, DocMetadata] = {
@@ -31,19 +29,16 @@ DOC_REGISTRY: dict[str, DocMetadata] = {
         "source_doc": "manifesto_lm",
         "livello": "magistrale",
         "skip_pages": 5,
-        "keep_whole": False,
     },
     "manifesto_lt.pdf": {
         "source_doc": "manifesto_lt",
         "livello": "triennale",
         "skip_pages": 5,
-        "keep_whole": False,
     },
     "guida_laurea.pdf": {
         "source_doc": "guida_laurea",
         "livello": "trasversale",
         "skip_pages": 0,
-        "keep_whole": True,
     },
 }
 
@@ -60,14 +55,14 @@ RERANKER_MODEL: str = "cross-encoder/mmarco-mMiniLMv2-L12-H384-v1"
 
 
 def get_device() -> str:
-    """Restituisce il dispositivo PyTorch disponibile (mps o cpu)."""
+    # Restituisce il dispositivo PyTorch disponibile (mps o cpu).
     if torch.backends.mps.is_available():
         return "mps"
     return "cpu"
 
 
 def get_fast_llm() -> ChatGoogleGenerativeAI:
-    """Inizializza il modello LLM veloce per operazioni leggere."""
+    # Inizializza il modello LLM veloce per operazioni leggere.
     return ChatGoogleGenerativeAI(
         model=FAST_LLM_MODEL,
         max_retries=6,
@@ -75,7 +70,7 @@ def get_fast_llm() -> ChatGoogleGenerativeAI:
 
 
 def get_strong_llm() -> ChatGoogleGenerativeAI:
-    """Inizializza il modello LLM principale per la generazione delle risposte."""
+    # Inizializza il modello LLM principale per la generazione delle risposte.
     return ChatGoogleGenerativeAI(
         model=STRONG_LLM_MODEL,
         max_retries=6,
@@ -83,7 +78,7 @@ def get_strong_llm() -> ChatGoogleGenerativeAI:
 
 
 def get_embeddings() -> HuggingFaceEmbeddings:
-    """Inizializza il modello di embedding multilingua sul dispositivo disponibile."""
+    # Inizializza il modello di embedding multilingua sul dispositivo disponibile.
     return HuggingFaceEmbeddings(
         model_name=EMBEDDING_MODEL,
         model_kwargs={"device": get_device()},

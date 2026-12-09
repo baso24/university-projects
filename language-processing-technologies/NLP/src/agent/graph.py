@@ -1,7 +1,3 @@
-"""Definizione e compilazione del grafo LangGraph dell'agente RAG."""
-
-from typing import Literal
-
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
 
@@ -14,15 +10,13 @@ from src.agent.nodes import (
 )
 from src.agent.schemas import AgentState
 
-MAX_RETRIES: int = 2
+MAX_RETRIES: int = 1
 
-def decide_to_generate(
-    state: AgentState,
-) -> Literal["generate_answer", "rewrite_query"]:
-    """Decide se procedere alla generazione della risposta o riscrivere la query."""
+def decide_to_generate(state: AgentState) -> bool:
+    # Restituisce True per generare la risposta, False per riscrivere la query.
     if state["relevant"] or state["retry_count"] >= MAX_RETRIES:
-        return "generate_answer"
-    return "rewrite_query"
+        return True
+    return False
 
 workflow = StateGraph(AgentState)
 
@@ -39,8 +33,8 @@ workflow.add_conditional_edges(
     "grade_documents",
     decide_to_generate,
     {
-        "generate_answer": "generate_answer",
-        "rewrite_query": "rewrite_query",
+        True: "generate_answer",
+        False: "rewrite_query",
     },
 )
 workflow.add_edge("rewrite_query", "retrieve_and_rerank")

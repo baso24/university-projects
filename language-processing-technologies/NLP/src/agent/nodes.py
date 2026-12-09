@@ -1,12 +1,13 @@
-"""Nodi operativi e funzioni di supporto per il grafo RAG UniSi."""
+# Nodi operativi e funzioni di supporto per il grafo RAG UniSi.
 
 from typing import Any
 
 from langchain_chroma import Chroma
 from langchain_core.documents import Document
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, trim_messages
+from langchain_core.messages import AIMessage, SystemMessage, trim_messages
 from langchain_core.prompts import ChatPromptTemplate
 from sentence_transformers import CrossEncoder
+from langchain_core.output_parsers import StrOutputParser
 
 from src.agent.schemas import AgentState, GradeResult, RouteQuery
 from src.config import (
@@ -36,7 +37,7 @@ ROUTER_SYSTEM_PROMPT: str = (
     "- manifesto_lt: Manifesto degli Studi per le lauree triennali e magistrali a ciclo unico (immatricolazioni, test di ingresso, tasse, trasferimenti, carriere).\n"
     "- guida_laurea: Guida operativa alla presentazione della domanda di laurea online e agli adempimenti per laureandi.\n\n"
     "Analizza la conversazione e:\n"
-    "1. Riscrivi l'ultima domanda dell'utente (inclusi eventuali follow-up o riferimenti impliciti) in una standalone_query autonoma, chiara e completa in italiano. "
+    "1. Riscrivi l'ultima domanda dell'utente (inclusi eventuali follow-up o riferimenti impliciti) in una user_query autonoma, chiara e completa in italiano. "
     "Preserva TUTTE le entità, i vincoli specifici, i nomi di corsi/dipartimenti, le date e i numeri menzionati dall'utente; non aggiungere vincoli o concetti non richiesti.\n"
     "2. Seleziona in target_docs esclusivamente i documenti pertinenti alla richiesta; se la domanda è generica o trasversale, seleziona tutti i documenti applicabili."
 )
@@ -69,7 +70,10 @@ REWRITE_PROMPT: ChatPromptTemplate = ChatPromptTemplate.from_messages(
             "e non inventare né aggiungere vincoli non presenti nella domanda. "
             "Restituisci esclusivamente la query riscritta, senza commenti o spiegazioni.",
         ),
-        ("human", "Domanda da riformulare:\n{question}"),
+        (
+            "human", 
+            "Domanda da riformulare:\n{question}"
+        ),
     ]
 )
 
@@ -102,14 +106,13 @@ VECTORSTORE: Chroma = Chroma(
 
 CROSS_ENCODER: CrossEncoder = CrossEncoder(RERANKER_MODEL, device=get_device())
 FAST_LLM = get_fast_llm()
-STRONG_LLM = get_strong_llm()
+STRONG_LLM = get_strong_llm().with_fallbacks([FAST_LLM])
 
 
-# --- Nodi del grafo (in ordine di esecuzione) ---
-
+# Graph nodes
 
 def route_query(state: AgentState) -> dict[str, Any]:
-    """Instrada la domanda sui documenti pertinenti e la rende autonoma."""
+    # Instrada la domanda sui documenti pertinenti e la parafrasa in user_query
     trimmed_messages = trim_messages(
         state["messages"],
         max_tokens=6,
@@ -118,8 +121,6 @@ def route_query(state: AgentState) -> dict[str, Any]:
         start_on="human",
         allow_partial=False,
     )
-    if not trimmed_messages:
-        trimmed_messages = [HumanMessage(content=state["question"])]
 
     router = FAST_LLM.with_structured_output(RouteQuery)
     result: RouteQuery = router.invoke(
@@ -127,15 +128,15 @@ def route_query(state: AgentState) -> dict[str, Any]:
     )
     target_docs = list(result.target_docs) if result.target_docs else list(ALL_DOCS)
     return {
-        "standalone_query": result.standalone_query,
-        "search_query": result.standalone_query,
+        "user_query": result.user_query,
+        "search_query": result.user_query,
         "target_docs": target_docs,
         "retry_count": 0,
     }
 
 
 def retrieve_and_rerank(state: AgentState) -> dict[str, Any]:
-    """Recupera i documenti da ChromaDB e li riordina con il cross-encoder."""
+    # Recupera i documenti da ChromaDB e li riordina con il cross-encoder.
     target_docs = state["target_docs"]
     if not target_docs:
         return {"retrieved_docs": []}
@@ -153,10 +154,12 @@ def retrieve_and_rerank(state: AgentState) -> dict[str, Any]:
             state["search_query"],
             [doc.page_content for doc in docs],
         )
-        top_docs = [docs[item["corpus_id"]] for item in ranked[:TOP_N_RERANK]]
+        top_docs: list[Document] = []
+        for item in ranked[:TOP_N_RERANK]:
+            top_docs.append(docs[item["corpus_id"]])
         return {"retrieved_docs": top_docs}
 
-    # multi-document case
+    # multi-document case (len(target_docs) > 1)
     k_per_doc = max(5, TOP_K_RETRIEVE // len(target_docs))
     n_per_doc = max(2, TOP_N_RERANK // len(target_docs))
     scored_docs: list[tuple[float, Document]] = []
@@ -176,28 +179,30 @@ def retrieve_and_rerank(state: AgentState) -> dict[str, Any]:
         for item in ranked[:n_per_doc]:
             scored_docs.append((float(item["score"]), candidates[item["corpus_id"]]))
 
-    scored_docs.sort(key=lambda pair: pair[0], reverse=True)
-    return {"retrieved_docs": [doc for _, doc in scored_docs]}
+    scored_docs.sort(key=get_score, reverse=True)
+    top_docs: list[Document] = []
+    for _, doc in scored_docs:
+        top_docs.append(doc)
+    return {"retrieved_docs": top_docs}
 
 
 def grade_documents(state: AgentState) -> dict[str, Any]:
-    """Valuta la pertinenza dei documenti recuperati rispetto alla domanda."""
+    # Valuta la pertinenza dei documenti recuperati rispetto alla domanda.
     if not state["retrieved_docs"]:
         return {"relevant": False}
 
     context = format_docs(state["retrieved_docs"])
     grader = GRADE_PROMPT | FAST_LLM.with_structured_output(GradeResult)
     result: GradeResult = grader.invoke(
-        {"question": state["standalone_query"], "context": context}
+        {"question": state["user_query"], "context": context}
     )
     return {"relevant": result.relevant == "yes"}
 
 
 def rewrite_query(state: AgentState) -> dict[str, Any]:
-    """Riformula la domanda con terminologia amministrativa UniSi per un nuovo tentativo."""
-    chain = REWRITE_PROMPT | FAST_LLM
-    response = chain.invoke({"question": state["standalone_query"]})
-    rewritten = extract_text(response.content) or state["standalone_query"]
+    # Riformula la domanda con terminologia amministrativa UniSi per un nuovo tentativo.
+    chain = REWRITE_PROMPT | FAST_LLM | StrOutputParser()
+    rewritten = chain.invoke({"question": state["user_query"]}).strip() or state["user_query"]
     return {
         "search_query": rewritten,
         "retry_count": state["retry_count"] + 1,
@@ -205,30 +210,28 @@ def rewrite_query(state: AgentState) -> dict[str, Any]:
 
 
 def generate_answer(state: AgentState) -> dict[str, Any]:
-    """Genera la risposta finale basata sul contesto recuperato o un messaggio di fallback."""
-    if not state["retrieved_docs"]:
+    # Genera la risposta finale basata sul contesto o un messaggio di not found.
+    if not state["retrieved_docs"] or not state["relevant"]:
         return {
             "generation": NOT_FOUND_MESSAGE,
             "messages": [AIMessage(content=NOT_FOUND_MESSAGE)],
         }
 
     context = format_docs(state["retrieved_docs"])
-    chain = ANSWER_PROMPT | STRONG_LLM
-    response = chain.invoke(
-        {"question": state["standalone_query"], "context": context}
-    )
-    generation = extract_text(response.content)
+    chain = ANSWER_PROMPT | STRONG_LLM | StrOutputParser()
+    generation = chain.invoke(
+        {"question": state["user_query"], "context": context}
+    ).strip()
     return {
         "generation": generation,
         "messages": [AIMessage(content=generation)],
     }
 
 
-# --- Funzioni di supporto ---
-
+# Helper functions
 
 def format_docs(docs: list[Document]) -> str:
-    """Formatta i documenti recuperati includendo fonte e sezione."""
+    # Formatta i documenti recuperati includendo fonte e sezione.
     formatted: list[str] = []
     for doc in docs:
         source_doc = doc.metadata.get("source_doc", "sconosciuto")
@@ -239,16 +242,6 @@ def format_docs(docs: list[Document]) -> str:
     return "\n\n".join(formatted)
 
 
-def extract_text(content: Any) -> str:
-    """Estrae il testo pulito dal contenuto di una risposta LLM."""
-    if isinstance(content, str):
-        return content.strip()
-    if isinstance(content, list):
-        parts: list[str] = []
-        for item in content:
-            if isinstance(item, str):
-                parts.append(item)
-            elif isinstance(item, dict) and isinstance(item.get("text"), str):
-                parts.append(item["text"])
-        return "\n".join(part for part in parts if part).strip()
-    return str(content).strip()
+def get_score(pair: tuple[float, Document]) -> float:
+    # Restituisce il punteggio dalla coppia (score, documento) per l'ordinamento.
+    return pair[0]

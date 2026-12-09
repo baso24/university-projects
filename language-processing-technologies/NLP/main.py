@@ -12,19 +12,18 @@ if __name__ == "__main__":
         try:
             user_input = input("\nTu: ").strip()
         except (KeyboardInterrupt, EOFError):
-            print("\nArrivederci!")
+            print("\nArrivederci")
             break
 
         if not user_input:
             continue
 
-        if user_input.lower() in {"exit"}:
-            print("Arrivederci!")
+        if user_input.lower() == "exit":
+            print("Arrivederci")
             break
 
-        final_answer = ""
         events = app.stream(
-            {"question": user_input, "messages": [HumanMessage(content=user_input)]},
+            {"messages": [HumanMessage(content=user_input)]},
             config=config,
             stream_mode="updates",
         )
@@ -34,18 +33,18 @@ if __name__ == "__main__":
                 if node_name == "route_query":
                     docs = ", ".join(data["target_docs"])
                     print(
-                        f"  [route_query] -> documenti: {docs} | query: {data['standalone_query']}"
+                        f"  [route_query] -> documenti: {docs}"
                     )
                 elif node_name == "retrieve_and_rerank":
                     print(
                         f"  [retrieve_and_rerank] -> trovati {len(data['retrieved_docs'])} chunk"
                     )
                 elif node_name == "grade_documents":
-                    relevant_label = "Sì" if data["relevant"] else "No"
-                    print(f"  [grade_documents] -> pertinente: {relevant_label}")
+                    label = "Sì" if data["relevant"] else "No"
+                    print(f"  [grade_documents] -> pertinenza: {label}")
                 elif node_name == "rewrite_query":
                     print(
-                        f"  [rewrite_query] -> nuova query: {data['search_query']} (tentativo {data['retry_count']})"
+                        f"  [rewrite_query] -> nuova query: {data['search_query']}"
                     )
                 elif node_name == "generate_answer":
                     final_answer = data["generation"]

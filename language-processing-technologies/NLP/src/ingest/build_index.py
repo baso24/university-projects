@@ -1,4 +1,4 @@
-"""Suddivisione in chunk dei documenti Markdown e creazione dell'indice Chroma."""
+# Suddivisione in chunk dei documenti Markdown e creazione dell'indice Chroma.
 
 from pathlib import Path
 import shutil
@@ -23,7 +23,7 @@ from src.config import (
 
 
 def build_section_title(metadata: dict[str, object], fallback: str) -> str:
-    """Compone il titolo della sezione dai metadati Markdown o usa il fallback."""
+    # Compone il titolo della sezione dai metadati Markdown o usa il fallback.
     parts: list[str] = []
     for key in ("sezione", "sottosezione"):
         value = metadata.get(key)
@@ -35,13 +35,14 @@ def build_section_title(metadata: dict[str, object], fallback: str) -> str:
 
 
 def chunk_document(text: str, meta: DocMetadata) -> list[Document]:
-    """Divide un documento Markdown in chunk preservando i metadati richiesti."""
+    # Divide un documento Markdown in chunk preservando i metadati richiesti
     text_splitter = RecursiveCharacterTextSplitter(
         chunk_size=CHUNK_SIZE,
         chunk_overlap=CHUNK_OVERLAP,
     )
 
-    if meta["keep_whole"] or meta["source_doc"] == "guida_laurea":
+    # Salta lo split per header e usa un titolo fisso per guida_laurea
+    if meta["source_doc"] == "guida_laurea":
         return [
             Document(
                 page_content=chunk_text,

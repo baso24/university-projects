@@ -1,4 +1,4 @@
-"""Estrazione e pulizia in formato Markdown dei documenti PDF sorgenti."""
+# Estrazione e pulizia in formato Markdown dei documenti PDF sorgenti.
 
 from pathlib import Path
 import re
@@ -17,7 +17,7 @@ EXCESS_NEWLINES_RE = re.compile(r"\n{3,}")
 
 
 def clean_markdown(text: str) -> str:
-    """Applica una pulizia leggera al testo Markdown estratto da PDF."""
+    # Applica una pulizia leggera al testo Markdown estratto da PDF.
     cleaned = ISOLATED_PAGE_NUM_RE.sub("", text)
     cleaned = TRAILING_SPACES_RE.sub("", cleaned)
     cleaned = EXCESS_NEWLINES_RE.sub("\n\n", cleaned)
@@ -26,7 +26,7 @@ def clean_markdown(text: str) -> str:
 
 
 def parse_pdf(pdf_path: Path, skip_pages: int) -> tuple[str, int, int]:
-    """Converte un PDF in Markdown saltando le prime `skip_pages` pagine."""
+    # Converte un PDF in Markdown saltando le prime `skip_pages` pagine.
     with pymupdf.open(pdf_path) as doc:
         total_pages = len(doc)
 
