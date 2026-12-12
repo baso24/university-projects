@@ -8,8 +8,10 @@ from langgraph.graph.message import add_messages
 from pydantic import BaseModel, Field
 
 
+# Output strutturato per instradare la domanda e riscriverla in forma autonoma
+# Usato dal ROUTER_NODE (il primo nodo del grafo)
+# Ritorna i documenti che ritiene pertinenti e la query riscritta
 class RouteQuery(BaseModel):
-    # Output strutturato per instradare la domanda e riscriverla in forma autonoma
     target_docs: list[Literal["manifesto_lm", "manifesto_lt", "guida_laurea"]] = Field(
         description=(
             "Elenco dei documenti ufficiali da interrogare per rispondere alla domanda "
@@ -24,23 +26,25 @@ class RouteQuery(BaseModel):
     )
 
 
+# Output strutturato per valutare la pertinenza dei chunk recuperati
+# Usato dal GRADER_NODE (il nodo centrale del grafo)
+# Ritorna yes o no in base al grado di pertinenza dei top-n chunk recuperati con la user_query
 class GradeResult(BaseModel):
-    # Output strutturato per valutare la pertinenza dei documenti recuperati
     relevant: Literal["yes", "no"] = Field(
-        description="Indica se i documenti recuperati sono pertinenti alla domanda ('yes' o 'no')."
+        description="Indica se i chunk recuperati sono pertinenti alla domanda ('yes' o 'no')."
     )
     reason: str = Field(
-        description="Breve motivazione della valutazione di pertinenza dei documenti recuperati."
+        description="Breve motivazione della valutazione di pertinenza dei chunk recuperati."
     )
 
 
+# Stato condiviso passato tra i nodi LangGraph
 class AgentState(TypedDict):
-    # Stato condiviso passato tra i nodi LangGraph
     messages: Annotated[list[AnyMessage], add_messages]
     user_query: str
     search_query: str
     target_docs: list[str]
-    retrieved_docs: list[Document]
+    retrieved_chunks: list[Document]
     relevant: bool
     retry_count: int
     generation: str

@@ -22,14 +22,18 @@ from src.config import (
     get_strong_llm,
 )
 
+# lista dei documenti
 ALL_DOCS: list[str] = ["manifesto_lm", "manifesto_lt", "guida_laurea"]
 
+# messaggio di fallback in caso di non pertinenza ai documenti
 NOT_FOUND_MESSAGE: str = (
     "Non ho trovato questa informazione nei documenti ufficiali dell'Università di Siena "
     "indicizzati (Manifesto Lauree Magistrali, Manifesto Lauree Triennali e Ciclo Unico, "
     "Guida alla domanda di laurea online)."
 )
 
+# prompt per il router
+# riscrive la query dell'utente e seleziona i documenti pertinenti
 ROUTER_SYSTEM_PROMPT: str = (
     "Sei un assistente per il routing delle domande sui regolamenti dell'Università di Siena (a.a. 2026/2027). "
     "Hai accesso a tre documenti ufficiali:\n"
@@ -42,22 +46,26 @@ ROUTER_SYSTEM_PROMPT: str = (
     "2. Seleziona in target_docs esclusivamente i documenti pertinenti alla richiesta; se la domanda è generica o trasversale, seleziona tutti i documenti applicabili."
 )
 
+# prompt per valutare se i chunk recuperati sono pertinenti alla domanda fatta dall'utente
 GRADE_PROMPT: ChatPromptTemplate = ChatPromptTemplate.from_messages(
     [
         (
             "system",
             "Sei un valutatore di pertinenza per un sistema RAG sui documenti ufficiali dell'Università di Siena. "
-            "Restituisci 'yes' quando i frammenti recuperati contengono informazioni concrete e pertinenti "
+            "Restituisci 'yes' quando i chunk recuperati contengono informazioni concrete e pertinenti "
             "per rispondere alla domanda oppure a una parte sostanziale di essa. "
-            "Restituisci 'no' solo quando i frammenti sono fuori tema o non forniscono elementi concreti utili a rispondere.",
+            "Restituisci 'no' solo quando i chunk sono fuori tema o non forniscono elementi concreti utili a rispondere.",
         ),
         (
             "human",
-            "Domanda:\n{question}\n\nDocumenti recuperati:\n{context}",
+            "Domanda:\n{question}\n\nChunk recuperati:\n{context}",
         ),
     ]
 )
 
+# prompt per riscrivere la query dell'utente
+# utilizzato nel caso in cui la query non venga trovata nei documenti
+# utile soprattutto se la query contiene ambiguità, errori o è formulata in modo informale
 REWRITE_PROMPT: ChatPromptTemplate = ChatPromptTemplate.from_messages(
     [
         (
@@ -77,6 +85,7 @@ REWRITE_PROMPT: ChatPromptTemplate = ChatPromptTemplate.from_messages(
     ]
 )
 
+# prompt per generare la risposta finale
 ANSWER_PROMPT: ChatPromptTemplate = ChatPromptTemplate.from_messages(
     [
         (
@@ -97,13 +106,14 @@ ANSWER_PROMPT: ChatPromptTemplate = ChatPromptTemplate.from_messages(
     ]
 )
 
-
+# database vettoriale Chroma
 VECTORSTORE: Chroma = Chroma(
     collection_name=CHROMA_COLLECTION,
     persist_directory=str(CHROMA_DIR),
     embedding_function=get_embeddings(),
 )
 
+# modelli
 CROSS_ENCODER: CrossEncoder = CrossEncoder(RERANKER_MODEL, device=get_device())
 FAST_LLM = get_fast_llm()
 STRONG_LLM = get_strong_llm().with_fallbacks([FAST_LLM])
@@ -111,8 +121,10 @@ STRONG_LLM = get_strong_llm().with_fallbacks([FAST_LLM])
 
 # Graph nodes
 
+# Instrada la domanda sui documenti pertinenti e la parafrasa in user_query
 def route_query(state: AgentState) -> dict[str, Any]:
-    # Instrada la domanda sui documenti pertinenti e la parafrasa in user_query
+    # trimmed_messages recupera gli ultimi 6 messaggi della conversazione
+    # (compresa la query formulata dall'utente)
     trimmed_messages = trim_messages(
         state["messages"],
         max_tokens=6,
@@ -122,11 +134,17 @@ def route_query(state: AgentState) -> dict[str, Any]:
         allow_partial=False,
     )
 
+    # chiamo il router per ottenere la query riscritta e i documenti pertinenti
     router = FAST_LLM.with_structured_output(RouteQuery)
     result: RouteQuery = router.invoke(
         [SystemMessage(content=ROUTER_SYSTEM_PROMPT), *trimmed_messages]
     )
-    target_docs = list(result.target_docs) if result.target_docs else list(ALL_DOCS)
+    if result.target_docs:
+        target_docs = list(result.target_docs)
+    else:
+        target_docs = list(ALL_DOCS)
+
+    # user_query e search_query coincidono in questo primo passo
     return {
         "user_query": result.user_query,
         "search_query": result.user_query,
@@ -135,63 +153,66 @@ def route_query(state: AgentState) -> dict[str, Any]:
     }
 
 
+# Recupera i chunk da ChromaDB e li riordina con il cross-encoder
 def retrieve_and_rerank(state: AgentState) -> dict[str, Any]:
-    # Recupera i documenti da ChromaDB e li riordina con il cross-encoder.
     target_docs = state["target_docs"]
-    if not target_docs:
-        return {"retrieved_docs": []}
+    query = state["search_query"]
+    top_chunks: list[Document] = []
 
     # single-document case
     if len(target_docs) == 1:
-        docs = VECTORSTORE.similarity_search(
-            state["search_query"],
+        # recupera i chunk da ChromaDB con il filtro sul documento target
+        chunks = VECTORSTORE.similarity_search(
+            query,
             k=TOP_K_RETRIEVE,
             filter={"source_doc": target_docs[0]},
         )
-        if not docs:
-            return {"retrieved_docs": []}
+
+        # riordina i chunk appena trovati da ChromaDB con il cross-encoder
         ranked = CROSS_ENCODER.rank(
-            state["search_query"],
-            [doc.page_content for doc in docs],
+            query,
+            [chunk.page_content for chunk in chunks],
         )
-        top_docs: list[Document] = []
+        
+        # prendo i primi TOP_N_RERANK chunk
         for item in ranked[:TOP_N_RERANK]:
-            top_docs.append(docs[item["corpus_id"]])
-        return {"retrieved_docs": top_docs}
+            top_chunks.append(chunks[item["corpus_id"]])
+        return {"retrieved_chunks": top_chunks}
 
     # multi-document case (len(target_docs) > 1)
     k_per_doc = max(5, TOP_K_RETRIEVE // len(target_docs))
     n_per_doc = max(2, TOP_N_RERANK // len(target_docs))
-    scored_docs: list[tuple[float, Document]] = []
+    scored_chunks: list[tuple[float, Document]] = []
 
     for doc_name in target_docs:
-        candidates = VECTORSTORE.similarity_search(
-            state["search_query"],
+        # recupera i chunk da ChromaDB con il filtro sul documento target
+        chunks = VECTORSTORE.similarity_search(
+            query,
             k=k_per_doc,
             filter={"source_doc": doc_name},
         )
-        if not candidates:
-            continue
+
+        # riordina i chunk appena trovati da ChromaDB con il cross-encoder
         ranked = CROSS_ENCODER.rank(
-            state["search_query"],
-            [doc.page_content for doc in candidates],
+            query,
+            [chunk.page_content for chunk in chunks],
         )
+
+        # prendo i primi n_per_doc chunk per ogni documento target
         for item in ranked[:n_per_doc]:
-            scored_docs.append((float(item["score"]), candidates[item["corpus_id"]]))
+            scored_chunks.append((float(item["score"]), chunks[item["corpus_id"]]))
 
-    scored_docs.sort(key=get_score, reverse=True)
-    top_docs: list[Document] = []
-    for _, doc in scored_docs:
-        top_docs.append(doc)
-    return {"retrieved_docs": top_docs}
+    scored_chunks.sort(key=get_score, reverse=True)
+    for _, chunk in scored_chunks:
+        top_chunks.append(chunk)
+    return {"retrieved_chunks": top_chunks}
 
 
-def grade_documents(state: AgentState) -> dict[str, Any]:
-    # Valuta la pertinenza dei documenti recuperati rispetto alla domanda.
-    if not state["retrieved_docs"]:
-        return {"relevant": False}
+# Valuta la pertinenza dei chunk recuperati rispetto alla domanda
+def grade_chunks(state: AgentState) -> dict[str, Any]:
 
-    context = format_docs(state["retrieved_docs"])
+    # recupero fonte, sezione e contenuto dei chunk recuperati
+    context = format_chunks(state["retrieved_chunks"])
     grader = GRADE_PROMPT | FAST_LLM.with_structured_output(GradeResult)
     result: GradeResult = grader.invoke(
         {"question": state["user_query"], "context": context}
@@ -199,8 +220,10 @@ def grade_documents(state: AgentState) -> dict[str, Any]:
     return {"relevant": result.relevant == "yes"}
 
 
+# Riformula la domanda con terminologia amministrativa UniSi per un nuovo tentativo
+# Nel nuovo tentativo la user_query rimane quella originale fatta dall'utente
+# la search_query viene riscritta con terminologia amministrativa UniSi
 def rewrite_query(state: AgentState) -> dict[str, Any]:
-    # Riformula la domanda con terminologia amministrativa UniSi per un nuovo tentativo.
     chain = REWRITE_PROMPT | FAST_LLM | StrOutputParser()
     rewritten = chain.invoke({"question": state["user_query"]}).strip() or state["user_query"]
     return {
@@ -209,15 +232,15 @@ def rewrite_query(state: AgentState) -> dict[str, Any]:
     }
 
 
+# Genera la risposta finale basata sul contesto o un messaggio di not found
 def generate_answer(state: AgentState) -> dict[str, Any]:
-    # Genera la risposta finale basata sul contesto o un messaggio di not found.
-    if not state["retrieved_docs"] or not state["relevant"]:
+    if not state["relevant"]:
         return {
             "generation": NOT_FOUND_MESSAGE,
             "messages": [AIMessage(content=NOT_FOUND_MESSAGE)],
         }
 
-    context = format_docs(state["retrieved_docs"])
+    context = format_chunks(state["retrieved_chunks"])
     chain = ANSWER_PROMPT | STRONG_LLM | StrOutputParser()
     generation = chain.invoke(
         {"question": state["user_query"], "context": context}
@@ -230,18 +253,18 @@ def generate_answer(state: AgentState) -> dict[str, Any]:
 
 # Helper functions
 
-def format_docs(docs: list[Document]) -> str:
-    # Formatta i documenti recuperati includendo fonte e sezione.
+# Formatta i chunk recuperati includendo fonte e sezione
+def format_chunks(chunks: list[Document]) -> str:
     formatted: list[str] = []
-    for doc in docs:
-        source_doc = doc.metadata.get("source_doc", "sconosciuto")
-        sezione_titolo = doc.metadata.get("sezione_titolo", "non specificata")
+    for chunk in chunks:
+        source_doc = chunk.metadata.get("source_doc", "sconosciuto")
+        sezione_titolo = chunk.metadata.get("sezione_titolo", "non specificata")
         formatted.append(
-            f"[Documento: {source_doc} | Sezione: {sezione_titolo}]\n{doc.page_content}"
+            f"[Documento: {source_doc} | Sezione: {sezione_titolo}]\n{chunk.page_content}"
         )
     return "\n\n".join(formatted)
 
 
+# Restituisce il punteggio dalla coppia (score, chunk) per l'ordinamento
 def get_score(pair: tuple[float, Document]) -> float:
-    # Restituisce il punteggio dalla coppia (score, documento) per l'ordinamento.
     return pair[0]

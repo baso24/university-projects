@@ -37,11 +37,11 @@ if __name__ == "__main__":
                     )
                 elif node_name == "retrieve_and_rerank":
                     print(
-                        f"  [retrieve_and_rerank] -> trovati {len(data['retrieved_docs'])} chunk"
+                        f"  [retrieve_and_rerank] -> trovati {len(data['retrieved_chunks'])} chunk"
                     )
-                elif node_name == "grade_documents":
+                elif node_name == "grade_chunks":
                     label = "Sì" if data["relevant"] else "No"
-                    print(f"  [grade_documents] -> pertinenza: {label}")
+                    print(f"  [grade_chunks] -> pertinenza: {label}")
                 elif node_name == "rewrite_query":
                     print(
                         f"  [rewrite_query] -> nuova query: {data['search_query']}"

@@ -17,8 +17,8 @@ PROCESSED_DIR: Path = DATA_DIR / "processed"
 CHROMA_DIR: Path = DATA_DIR / "chroma_db"
 
 
+# Metadati associati a ciascun documento PDF del registro.
 class DocMetadata(TypedDict):
-    # Metadati associati a ciascun documento PDF del registro.
     source_doc: str
     livello: Literal["magistrale", "triennale", "trasversale"]
     skip_pages: int
@@ -54,31 +54,31 @@ EMBEDDING_MODEL: str = "sentence-transformers/paraphrase-multilingual-MiniLM-L12
 RERANKER_MODEL: str = "cross-encoder/mmarco-mMiniLMv2-L12-H384-v1"
 
 
+# Restituisce il dispositivo PyTorch disponibile (mps o cpu).
 def get_device() -> str:
-    # Restituisce il dispositivo PyTorch disponibile (mps o cpu).
     if torch.backends.mps.is_available():
         return "mps"
     return "cpu"
 
 
+# Inizializza il modello LLM veloce per operazioni leggere.
 def get_fast_llm() -> ChatGoogleGenerativeAI:
-    # Inizializza il modello LLM veloce per operazioni leggere.
     return ChatGoogleGenerativeAI(
         model=FAST_LLM_MODEL,
         max_retries=6,
     )
 
 
+# Inizializza il modello LLM principale per la generazione delle risposte.
 def get_strong_llm() -> ChatGoogleGenerativeAI:
-    # Inizializza il modello LLM principale per la generazione delle risposte.
     return ChatGoogleGenerativeAI(
         model=STRONG_LLM_MODEL,
         max_retries=6,
     )
 
 
+# Inizializza il modello di embedding multilingua sul dispositivo disponibile.
 def get_embeddings() -> HuggingFaceEmbeddings:
-    # Inizializza il modello di embedding multilingua sul dispositivo disponibile.
     return HuggingFaceEmbeddings(
         model_name=EMBEDDING_MODEL,
         model_kwargs={"device": get_device()},

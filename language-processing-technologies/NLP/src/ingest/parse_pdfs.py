@@ -8,16 +8,18 @@ import pymupdf4llm
 
 from src.config import DOC_REGISTRY, PROCESSED_DIR, RAW_DIR
 
+# regex per identificare i numeri di pagina
 ISOLATED_PAGE_NUM_RE = re.compile(
     r"^[ \t]*(?:-[ \t]*)?\d+(?:[ \t]*-)?[ \t]*$",
     flags=re.MULTILINE,
 )
+# regex per identificare spazi finali
 TRAILING_SPACES_RE = re.compile(r"[ \t]+$", flags=re.MULTILINE)
+# regex per identificare righe vuote
 EXCESS_NEWLINES_RE = re.compile(r"\n{3,}")
 
-
+# Funzione per pulire il testo Markdown estratto da PDF
 def clean_markdown(text: str) -> str:
-    # Applica una pulizia leggera al testo Markdown estratto da PDF.
     cleaned = ISOLATED_PAGE_NUM_RE.sub("", text)
     cleaned = TRAILING_SPACES_RE.sub("", cleaned)
     cleaned = EXCESS_NEWLINES_RE.sub("\n\n", cleaned)
@@ -25,8 +27,8 @@ def clean_markdown(text: str) -> str:
     return f"{cleaned}\n"
 
 
+# Converte un PDF in Markdown saltando le prime skip_pages pagine
 def parse_pdf(pdf_path: Path, skip_pages: int) -> tuple[str, int, int]:
-    # Converte un PDF in Markdown saltando le prime `skip_pages` pagine.
     with pymupdf.open(pdf_path) as doc:
         total_pages = len(doc)
 
