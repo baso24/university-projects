@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 import seaborn as sns
 import torch
-from sklearn.metrics import balanced_accuracy_score, f1_score, roc_auc_score
+from sklearn.metrics import balanced_accuracy_score, f1_score, roc_auc_score, roc_curve
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -39,6 +39,15 @@ SUMMARY_COLUMNS: list[str] = [
     "balanced_accuracy",
     "f1_score",
 ]
+
+# Palette colorblind-safe coerente con plot_encoder_vs_decoder (blu=encoder, verde=mid, arancio=decoder).
+LAYER_COLORS: dict[str, str] = {
+    "down0": "#56B4E9",
+    "down2": "#0072B2",
+    "mid": "#009E73",
+    "up1": "#E69F00",
+    "up3": "#D55E00",
+}
 
 
 # Calcola l'intervallo di confidenza al 95% del ROC-AUC tramite bootstrap stratificato.
@@ -96,13 +105,14 @@ def evaluate_model(layer: str, timestep: int, device: torch.device):
         probs = model(x_tensor).reshape(-1).cpu().numpy()
 
     test_roc_auc = float(roc_auc_score(y_test_np, probs))
+    fpr, tpr, _ = roc_curve(y_test_np, probs)
     ci_low, ci_high = stratified_bootstrap_roc_auc(y_test_np, probs)
     y_pred = (probs >= CLASSIFICATION_THRESHOLD).astype(int)
 
     if device.type == "mps":
         torch.mps.empty_cache()
 
-    return {
+    metrics = {
         "layer": layer,
         "timestep": int(timestep),
         "in_features": int(saved["in_features"]),
@@ -114,6 +124,8 @@ def evaluate_model(layer: str, timestep: int, device: torch.device):
         "balanced_accuracy": float(balanced_accuracy_score(y_test_np, y_pred)),
         "f1_score": float(f1_score(y_test_np, y_pred)),
     }
+    roc_info = {"fpr": fpr, "tpr": tpr, "auc": test_roc_auc}
+    return metrics, roc_info
 
 
 # Genera la heatmap 5x3 del Test ROC-AUC per blocco U-Net e timestep.
@@ -169,7 +181,7 @@ def plot_heatmap_roc_auc(df: pd.DataFrame, output_path: Path):
     plt.close(fig)
 
 
-# Genera la heatmap 5x3 della Test Accuracy (%) per blocco U-Net e timestep.
+# Genera la heatmap 5x3 della Test Balanced Accuracy (%) per blocco U-Net e timestep.
 def plot_heatmap_accuracy(df: pd.DataFrame, output_path: Path):
     matrix = df.pivot(
         index="layer", columns="timestep", values="balanced_accuracy"
@@ -193,12 +205,12 @@ def plot_heatmap_accuracy(df: pd.DataFrame, output_path: Path):
         linewidths=0.8,
         linecolor="white",
         annot_kws={"size": 12, "weight": "bold"},
-        cbar_kws={"label": "Test Accuracy (%)"},
+        cbar_kws={"label": "Test Balanced Accuracy (%)"},
         ax=ax,
     )
 
     colorbar = heatmap.collections[0].colorbar
-    colorbar.ax.set_ylabel("Test Accuracy (%)", fontsize=12, labelpad=10)
+    colorbar.ax.set_ylabel("Test Balanced Accuracy (%)", fontsize=12, labelpad=10)
     colorbar.ax.tick_params(labelsize=11)
 
     y_labels = []
@@ -213,7 +225,7 @@ def plot_heatmap_accuracy(df: pd.DataFrame, output_path: Path):
         x_labels.append(f"t = {t}")
 
     ax.set_title(
-        "Test Accuracy (%) Across U-Net Layers and Diffusion Timesteps",
+        "Test Balanced Accuracy (%) Across U-Net Layers and Diffusion Timesteps",
         fontsize=13.5,
         fontweight="bold",
         pad=14,
@@ -338,14 +350,106 @@ def plot_encoder_vs_decoder(df: pd.DataFrame, output_path: Path):
     plt.close(fig)
 
 
+# Genera una figura 1x3 con le curve ROC dei 5 layer U-Net per ciascun timestep.
+def plot_roc_curves(roc_data: dict[tuple[int, str], dict], output_path: Path):
+    sns.set_theme(style="whitegrid", context="notebook")
+    fig, axes = plt.subplots(
+        1,
+        len(TIMESTEPS),
+        figsize=(5.2 * len(TIMESTEPS), 5.3),
+        sharey=True,
+    )
+    axes = np.atleast_1d(axes)
+    ticks = [0.0, 0.2, 0.4, 0.6, 0.8, 1.0]
+
+    for idx, t in enumerate(TIMESTEPS):
+        ax = axes[idx]
+        # Ordina i layer per AUC decrescente per leggere subito la classifica in legenda.
+        ranked_layers = sorted(
+            UNET_LAYER_ORDER,
+            key=lambda layer: roc_data[(t, layer)]["auc"],
+            reverse=True,
+        )
+        best_layer = ranked_layers[0]
+
+        for layer in ranked_layers:
+            entry = roc_data[(t, layer)]
+            fpr = entry["fpr"]
+            tpr = entry["tpr"]
+            auc_val = entry["auc"]
+            color = LAYER_COLORS[layer]
+            is_best = layer == best_layer
+
+            if is_best:
+                ax.fill_between(fpr, tpr, alpha=0.08, color=color, zorder=1)
+
+            ax.plot(
+                fpr,
+                tpr,
+                color=color,
+                linewidth=2.6 if is_best else 1.7,
+                alpha=1.0 if is_best else 0.80,
+                label=f"{layer} (AUC = {auc_val:.3f})",
+                zorder=4 if is_best else 3,
+            )
+
+        ax.plot(
+            [0.0, 1.0],
+            [0.0, 1.0],
+            linestyle="--",
+            color="#888888",
+            linewidth=1.1,
+            alpha=0.8,
+            label="Random (0.50)",
+            zorder=2,
+        )
+
+        ax.set_title(f"t = {t}", fontsize=13.5, fontweight="bold", pad=10)
+        ax.set_xlabel("False Positive Rate", fontsize=11.5, labelpad=6)
+        if idx == 0:
+            ax.set_ylabel("True Positive Rate", fontsize=11.5, labelpad=6)
+        ax.set_xlim(-0.01, 1.01)
+        ax.set_ylim(-0.01, 1.01)
+        ax.set_xticks(ticks)
+        ax.set_yticks(ticks)
+        ax.tick_params(labelsize=10.5)
+        ax.set_aspect("equal", adjustable="box")
+        ax.grid(linestyle=":", alpha=0.55, zorder=0)
+        sns.despine(ax=ax)
+
+        legend = ax.legend(
+            loc="lower right",
+            frameon=True,
+            framealpha=0.92,
+            edgecolor="#CCCCCC",
+            fontsize=9.5,
+        )
+        # Evidenzia in grassetto il layer con AUC migliore nel pannello.
+        legend.get_texts()[0].set_fontweight("bold")
+
+    fig.suptitle(
+        "Test ROC Curves Across U-Net Layers and Timesteps",
+        fontsize=15,
+        fontweight="bold",
+        y=0.99,
+    )
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    plt.tight_layout(rect=(0.0, 0.0, 1.0, 0.94))
+    fig.savefig(output_path, dpi=PLOT_DPI, bbox_inches="tight")
+    plt.close(fig)
+
+
 # Valuta i 15 modelli salvati, salva il riepilogo CSV ed esporta i grafici.
 if __name__ == "__main__":
     device = get_device()
     rows = []
+    roc_data = {}
     for t in TIMESTEPS:
         for layer in UNET_LAYER_ORDER:
-            row = evaluate_model(layer=layer, timestep=t, device=device)
+            row, roc_info = evaluate_model(layer=layer, timestep=t, device=device)
             rows.append(row)
+            roc_data[(t, layer)] = roc_info
 
     df = pd.DataFrame(rows, columns=SUMMARY_COLUMNS)
     df = df.sort_values(by="test_roc_auc", ascending=False).reset_index(drop=True)
@@ -369,3 +473,7 @@ if __name__ == "__main__":
     enc_dec_path = RESULTS_DIR / "encoder_vs_decoder.png"
     plot_encoder_vs_decoder(df, enc_dec_path)
     print(f"Saved encoder vs decoder plot to: {enc_dec_path}")
+
+    roc_curves_path = RESULTS_DIR / "roc_curves.png"
+    plot_roc_curves(roc_data, roc_curves_path)
+    print(f"Saved ROC curves plot to: {roc_curves_path}")

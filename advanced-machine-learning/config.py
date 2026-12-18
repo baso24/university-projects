@@ -1,10 +1,8 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import TYPE_CHECKING, Dict, List
-
-if TYPE_CHECKING:
-    import torch
+from typing import Dict, List
+import torch
 
 # Percorsi del progetto
 PROJECT_ROOT: Path = Path(__file__).resolve().parent
@@ -19,16 +17,16 @@ SEED: int = 42
 
 # Restituisce il dispositivo PyTorch preferito
 def get_device() -> torch.device:
-    import torch
-
     return torch.device("mps" if torch.backends.mps.is_available() else "cpu")
 
-# Dataset e classi target
+# Dataset e classi
+# MEL = Melanoma = 1
+# NV = Nevo benigno = 0
 TARGET_CLASSES: List[str] = ["MEL", "NV"]
 LABEL_MAP: Dict[str, int] = {"MEL": 1, "NV": 0}
 SPLIT_SAMPLES_PER_CLASS: Dict[str, int] = {"train": 1500, "val": 250, "test": 250}
 
-# Fase 2: Stable Diffusion v1.5 ed estrazione feature dai layer della U-Net
+# Stable Diffusion v1.5 ed estrazione feature dai layer della U-Net
 SD_MODEL_ID: str = "runwayml/stable-diffusion-v1-5"
 IMAGE_SIZE: int = 256
 VAE_SCALE_FACTOR: float = 0.18215
@@ -46,13 +44,13 @@ UNET_LAYERS: Dict[str, str] = {
 UNET_LAYER_METADATA: Dict[str, Dict[str, object]] = {
     "down0": {
         "module_path": UNET_LAYERS["down0"],
-        "role": "Encoder superficiale",
+        "role": "Shallow Encoder",
         "spatial_res": "32x32",
         "channels": 320,
     },
     "down2": {
         "module_path": UNET_LAYERS["down2"],
-        "role": "Encoder profondo",
+        "role": "Deep Encoder",
         "spatial_res": "8x8",
         "channels": 1280,
     },
@@ -64,19 +62,20 @@ UNET_LAYER_METADATA: Dict[str, Dict[str, object]] = {
     },
     "up1": {
         "module_path": UNET_LAYERS["up1"],
-        "role": "Decoder intermedio",
+        "role": "Mid Decoder",
         "spatial_res": "8x8",
         "channels": 1280,
     },
     "up3": {
         "module_path": UNET_LAYERS["up3"],
-        "role": "Decoder finale",
+        "role": "Final Decoder",
         "spatial_res": "32x32",
         "channels": 320,
     },
 }
 
-# Fasi 3 e 4: MLP downstream e valutazione statistica
+# MLPs per classificazione
+# Due diverse architetture
 MLP_ARCHITECTURES: Dict[int, Dict[str, List[int] | List[float]]] = {
     320: {"hidden_dims": [128], "dropouts": [0.4]},
     1280: {"hidden_dims": [128, 32], "dropouts": [0.5, 0.3]},
