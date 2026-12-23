@@ -1,1 +1,6 @@
-/data
+artifacts/
+data/
+models/
+*.pt
+*.pth
+*.zip
