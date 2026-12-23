@@ -1,6 +1,8 @@
 artifacts/
 data/
 models/
+__pycache__/
+*.pyc
 *.pt
 *.pth
 *.zip

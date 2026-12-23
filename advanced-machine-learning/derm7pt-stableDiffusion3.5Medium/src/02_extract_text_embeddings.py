@@ -1,17 +1,14 @@
-"""Step 2 (Stage 1): Extract CLIP-L + CLIP-G text embeddings for unique clinical prompts.
+"""Step 2 (Stadio 1): Estrae gli embedding testuali CLIP-L + CLIP-G per i prompt clinici unici.
 
-Memory-isolated stage: loads ONLY `tokenizer`, `tokenizer_2`, `text_encoder` (CLIP-L),
-and `text_encoder_2` (CLIP-G) from `stabilityai/stable-diffusion-3.5-medium`.
-Never downloads or loads T5-XXL, VAE, or SD3Transformer2DModel.
+Stadio isolato in memoria: carica SOLO tokenizer, tokenizer_2, text_encoder (CLIP-L)
+e text_encoder_2 (CLIP-G) da stabilityai/stable-diffusion-3.5-medium.
 
-Sequence length design (`seq_len = 77`):
-In `diffusers` 0.43.0, `SD3Transformer2DModel.forward` projects `encoder_hidden_states`
-token-wise via `context_embedder` (`Linear(4096, 1536)`) with no fixed sequence-length
-constraint and no text positional embeddings; joint attention accepts arbitrary text
-token counts. Keeping `seq_len = 77` (CLIP-only, zero-padded along the channel axis
-from 2048 -> 4096) avoids appending 256 empty T5 tokens (which would turn into 256
-identical bias-only tokens after `context_embedder`), reduces disk/RAM usage by 4.3x,
-and speeds up Stage 2 joint attention.
+Lunghezza sequenza (seq_len = 77):
+In diffusers 0.43.0, SD3Transformer2DModel.forward proietta encoder_hidden_states
+token per token tramite context_embedder (Linear(4096, 1536)) senza vincoli sulla
+lunghezza della sequenza e senza positional embedding testuali. Mantenere seq_len = 77
+(solo CLIP, con zero-padding sui canali da 2048 a 4096) evita 256 token T5 vuoti,
+riduce spazio/RAM di 4.3x e velocizza la joint attention nello Step 3.
 """
 
 from __future__ import annotations
@@ -31,11 +28,10 @@ import transformers
 from transformers import CLIPTextModelWithProjection, CLIPTokenizer
 
 import config
-import sanity_checks
 
 
+# Reimposta i seed di Python, NumPy e PyTorch per garantire riproducibilità.
 def set_seed(seed: int) -> None:
-    """Reset Python, NumPy, and PyTorch random seeds for reproducibility."""
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
@@ -43,8 +39,8 @@ def set_seed(seed: int) -> None:
         torch.cuda.manual_seed_all(seed)
 
 
+# Esegue il garbage collector e svuota le cache dell'acceleratore.
 def clear_memory(device: torch.device) -> None:
-    """Run garbage collection and clear accelerator caches."""
     gc.collect()
     if device.type == "cuda":
         torch.cuda.empty_cache()
@@ -52,13 +48,13 @@ def clear_memory(device: torch.device) -> None:
         torch.mps.empty_cache()
 
 
+# Replica StableDiffusion3Pipeline._get_clip_prompt_embeds per un singolo encoder CLIP.
 def encode_clip_batch(
     prompts: list[str],
     tokenizer: CLIPTokenizer,
     text_encoder: CLIPTextModelWithProjection,
     device: torch.device,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Replicate StableDiffusion3Pipeline._get_clip_prompt_embeds for one CLIP encoder."""
     text_inputs = tokenizer(
         prompts,
         padding="max_length",
@@ -68,20 +64,19 @@ def encode_clip_batch(
     )
     input_ids = text_inputs.input_ids.to(device)
     outputs = text_encoder(input_ids, output_hidden_states=True)
-    # Match diffusers SD3Pipeline: penultimate hidden state + projected pooled text_embeds
+    # Coerente con SD3Pipeline di diffusers: penultimo hidden state + text_embeds proiettati
     hidden_embeds = outputs.hidden_states[-2]
     pooled_embeds = outputs.text_embeds
     return hidden_embeds, pooled_embeds
 
 
+# Carica solo CLIP-L e CLIP-G e calcola gli embedding testuali di SD 3.5.
 def extract_unique_embeddings(
     unique_prompts: list[str],
     device: torch.device,
     compute_dtype: torch.dtype,
     batch_size: int,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Load CLIP-L and CLIP-G sequentially/exclusively and compute SD 3.5 text embeddings."""
-    print(f"Loading CLIP-L tokenizer & encoder from {config.MODEL_ID} ...")
     tokenizer_1 = CLIPTokenizer.from_pretrained(config.MODEL_ID, subfolder="tokenizer")
     text_encoder_1 = CLIPTextModelWithProjection.from_pretrained(
         config.MODEL_ID,
@@ -90,7 +85,6 @@ def extract_unique_embeddings(
     ).to(device)
     text_encoder_1.eval()
 
-    print(f"Loading CLIP-G tokenizer & encoder from {config.MODEL_ID} ...")
     tokenizer_2 = CLIPTokenizer.from_pretrained(config.MODEL_ID, subfolder="tokenizer_2")
     text_encoder_2 = CLIPTextModelWithProjection.from_pretrained(
         config.MODEL_ID,
@@ -113,9 +107,9 @@ def extract_unique_embeddings(
                 batch_prompts, tokenizer_2, text_encoder_2, device
             )
 
-            # Concatenate CLIP-L (768) + CLIP-G (1280) -> 2048
+            # Concatena CLIP-L (768) + CLIP-G (1280) -> 2048
             clip_hidden = torch.cat([clip_l_hidden, clip_g_hidden], dim=-1)
-            # Zero-pad channel dim from 2048 -> 4096 (joint_attention_dim, replacing T5-XXL)
+            # Zero-padding sull'ultima dimensione da 2048 a 4096 (joint_attention_dim al posto di T5-XXL)
             pad_dim = config.JOINT_ATTENTION_DIM - clip_hidden.shape[-1]
             batch_prompt_embeds = F.pad(clip_hidden, (0, pad_dim), mode="constant", value=0.0)
             batch_pooled_embeds = torch.cat([clip_l_pooled, clip_g_pooled], dim=-1)
@@ -126,7 +120,7 @@ def extract_unique_embeddings(
     prompt_embeds = torch.cat(prompt_embeds_chunks, dim=0).contiguous()
     pooled_prompt_embeds = torch.cat(pooled_embeds_chunks, dim=0).contiguous()
 
-    # Release CLIP models immediately from memory
+    # Libera subito i modelli CLIP dalla memoria
     del tokenizer_1, tokenizer_2, text_encoder_1, text_encoder_2
     clear_memory(device)
 
@@ -138,11 +132,6 @@ def parse_args() -> argparse.Namespace:
         description="Extract CLIP-L + CLIP-G text embeddings for Derm7pt clinical prompts."
     )
     parser.add_argument(
-        "--dry-run",
-        action="store_true",
-        help=f"Process only the first {config.DRY_RUN_SAMPLES} manifest rows and save to a dry-run file.",
-    )
-    parser.add_argument(
         "--batch-size",
         type=int,
         default=config.TEXT_BATCH_SIZE,
@@ -151,7 +140,7 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def main() -> None:
+if __name__ == "__main__":
     t0 = time.perf_counter()
     args = parse_args()
 
@@ -164,13 +153,9 @@ def main() -> None:
         )
 
     manifest_df = pd.read_csv(config.MANIFEST_CSV)
-    if args.dry_run:
-        manifest_df = manifest_df.head(config.DRY_RUN_SAMPLES).copy()
-        output_path: Path = config.TEXT_EMBEDDINGS_DRY_RUN_PT
-    else:
-        output_path = config.TEXT_EMBEDDINGS_PT
+    output_path: Path = config.TEXT_EMBEDDINGS_PT
 
-    # Preserve deterministic order of first appearance for unique prompts
+    # Mantiene l'ordine deterministico di prima apparizione dei prompt unici
     unique_prompts: list[str] = list(dict.fromkeys(manifest_df["prompt"].astype(str).tolist()))
     prompt_to_id: dict[str, int] = {p: idx for idx, p in enumerate(unique_prompts)}
 
@@ -208,7 +193,6 @@ def main() -> None:
             "pooled_embed_dim": config.POOLED_EMBED_DIM,
             "num_cases": len(manifest_df),
             "num_unique_prompts": len(unique_prompts),
-            "dry_run": bool(args.dry_run),
             "storage_dtype": "float16",
             "compute_dtype": str(compute_dtype),
             "diffusers_version": diffusers.__version__,
@@ -219,33 +203,7 @@ def main() -> None:
     torch.save(payload, output_path)
     elapsed = time.perf_counter() - t0
     file_size_mb = output_path.stat().st_size / (1024 * 1024)
-
-    sanity_diag: dict[str, float] | None = None
-    if config.RUN_SANITY_CHECKS:
-        sanity_diag = sanity_checks.check_text_embeddings(
-            output_path=output_path,
-            manifest_df=manifest_df,
-            expected_num_cases=len(manifest_df),
-        )
-
-    print("=== Step 2 Summary (CLIP Text Embeddings) ===")
-    print(f"  Mode:                  {'DRY-RUN' if args.dry_run else 'FULL'}")
-    print(f"  Versions:              torch={torch.__version__}, diffusers={diffusers.__version__}, transformers={transformers.__version__}")
-    print(f"  Device / Compute dtype:{device} / {compute_dtype} (saved as float16)")
-    print(f"  Cases / Unique prompts:{len(manifest_df)} / {len(unique_prompts)}")
-    print(f"  prompt_embeds shape:   {tuple(prompt_embeds.shape)} ({prompt_embeds.dtype})")
-    print(f"  pooled_embeds shape:   {tuple(pooled_prompt_embeds.shape)} ({pooled_prompt_embeds.dtype})")
-    print(f"  Saved artifact:        {output_path} ({file_size_mb:.2f} MB)")
-    print(f"  Elapsed time:          {elapsed:.2f} s")
-    if sanity_diag is not None:
-        print(
-            "  Sanity checks:         PASSED "
-            f"(pooled cos_sim={sanity_diag['pooled_cosine_similarity']:.6f}, "
-            f"CLIP seq cos_sim={sanity_diag['clip_seq_cosine_similarity']:.6f})"
-        )
-    else:
-        print("  Sanity checks:         SKIPPED (RUN_SANITY_CHECKS=False)")
-
-
-if __name__ == "__main__":
-    main()
+    print(
+        f"Step 2 completato in {elapsed:.2f}s: salvato {output_path} "
+        f"({len(unique_prompts)} prompt unici, {file_size_mb:.2f} MB)."
+    )

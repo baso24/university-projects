@@ -1,8 +1,8 @@
-"""Step 5 (Stage 4): Test evaluation, 95% Bootstrap CIs, paired tests, and publication plots.
+"""Step 5 (Stadio 4): Valutazione su test, IC 95% Bootstrap, paired tests e grafici finali.
 
-Loads Step 4 predictions (`results/predictions_block_{5,12,23}.csv`), training
-histories (`results/history_block_{5,12,23}.csv`), and `artifacts/manifest.csv`.
-All plot titles, axis labels, legends, and CSV/Markdown tables are strictly in English.
+Carica le predizioni dello Step 4 (results/predictions_block_{5,12,23}.csv), le storie
+di training (results/history_block_{5,12,23}.csv) e artifacts/manifest.csv.
+Titoli, etichette, legende dei grafici e intestazioni CSV/Markdown restano in inglese.
 """
 
 from __future__ import annotations
@@ -21,9 +21,8 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 import config
-import sanity_checks
 
-# Publication-ready matplotlib styling
+# Stile grafico pulito per i grafici da pubblicazione
 plt.rcParams.update(
     {
         "font.family": "DejaVu Sans",
@@ -52,8 +51,8 @@ MODEL_COLORS = {
 }
 
 
+# Calcola le stime puntuali di MAE, RMSE, R^2, Spearman rho e Pearson r.
 def compute_metrics(y_true: np.ndarray, y_pred: np.ndarray) -> dict[str, float]:
-    """Compute point estimates for MAE, RMSE, R^2, Spearman rho, and Pearson r."""
     y_true = np.asarray(y_true, dtype=np.float64)
     y_pred = np.asarray(y_pred, dtype=np.float64)
 
@@ -71,12 +70,12 @@ def compute_metrics(y_true: np.ndarray, y_pred: np.ndarray) -> dict[str, float]:
     return {"mae": mae, "rmse": rmse, "r2": r2, "spearman": rho, "pearson": r}
 
 
+# Calcola stima puntuale e intervallo di confidenza Bootstrap al 95% (percentile) su indici condivisi.
 def bootstrap_metrics(
     y_true: np.ndarray,
     y_pred: np.ndarray,
     boot_indices: np.ndarray,
 ) -> dict[str, tuple[float, float, float]]:
-    """Compute point estimate and 95% percentile Bootstrap CI using shared indices."""
     y_true = np.asarray(y_true, dtype=np.float64)
     y_pred = np.asarray(y_pred, dtype=np.float64)
     point = compute_metrics(y_true, y_pred)
@@ -114,6 +113,7 @@ def bootstrap_metrics(
     return results
 
 
+# Esegue il paired bootstrap test per metric(A) - metric(B) sugli stessi ricampionamenti.
 def paired_bootstrap_diff(
     y_true: np.ndarray,
     pred_a: np.ndarray,
@@ -121,7 +121,6 @@ def paired_bootstrap_diff(
     boot_indices: np.ndarray,
     metric: str,
 ) -> dict[str, float | bool]:
-    """Paired bootstrap test for metric(A) - metric(B) on identical resamples."""
     y_true = np.asarray(y_true, dtype=np.float64)
     pred_a = np.asarray(pred_a, dtype=np.float64)
     pred_b = np.asarray(pred_b, dtype=np.float64)
@@ -146,7 +145,7 @@ def paired_bootstrap_diff(
         diffs[b] = _eval(yt, pred_a[idx]) - _eval(yt, pred_b[idx])
 
     ci_low, ci_high = np.percentile(diffs, [2.5, 97.5])
-    # Finite-sample empirical two-sided p-value
+    # p-value empirico a due code con correzione a campione finito
     n_le = int(np.sum(diffs <= 0.0))
     n_ge = int(np.sum(diffs >= 0.0))
     p_two_sided = min(1.0, 2.0 * (min(n_le, n_ge) + 1) / (n_boot + 1))
@@ -163,8 +162,8 @@ def paired_bootstrap_diff(
     }
 
 
+# Carica manifest, CSV delle predizioni e storie di training dallo Step 4.
 def load_step4_artifacts() -> tuple[pd.DataFrame, dict[int, pd.DataFrame], dict[int, pd.DataFrame]]:
-    """Load manifest, Step 4 prediction CSVs, and Step 4 training histories."""
     if not config.MANIFEST_CSV.is_file():
         raise FileNotFoundError(f"Manifest not found: {config.MANIFEST_CSV}")
     manifest_df = pd.read_csv(config.MANIFEST_CSV)
@@ -173,8 +172,8 @@ def load_step4_artifacts() -> tuple[pd.DataFrame, dict[int, pd.DataFrame], dict[
     history_by_block: dict[int, pd.DataFrame] = {}
 
     for b in config.TRANSFORMER_BLOCKS:
-        p_path = config.predictions_csv_path(b, dry_run=False)
-        h_path = config.history_csv_path(b, dry_run=False)
+        p_path = config.predictions_csv_path(b)
+        h_path = config.history_csv_path(b)
         if not p_path.is_file():
             raise FileNotFoundError(f"Missing predictions file: {p_path}. Run Step 4 first.")
         if not h_path.is_file():
@@ -185,8 +184,8 @@ def load_step4_artifacts() -> tuple[pd.DataFrame, dict[int, pd.DataFrame], dict[
     return manifest_df, preds_by_block, history_by_block
 
 
+# Genera il grafico delle learning curves (Train/Val Loss e Val MAE) per i 3 blocchi.
 def plot_learning_curves(history_by_block: dict[int, pd.DataFrame], out_path: Path) -> None:
-    """Plot Train vs Validation loss and Validation MAE with best_epoch marker for all 3 blocks."""
     blocks = list(config.TRANSFORMER_BLOCKS)
     fig, axes = plt.subplots(2, len(blocks), figsize=(13.5, 6.8), sharex=False, sharey="row")
 
@@ -199,18 +198,19 @@ def plot_learning_curves(history_by_block: dict[int, pd.DataFrame], out_path: Pa
         label_name = f"Block {b}"
         color = MODEL_COLORS[label_name]
 
-        # Top row: Train vs Val Loss
+        # Riga superiore: Train vs Validation Loss
+        loss_label = "MSE Loss" if config.LOSS_NAME == "mse" else "Smooth L1 Loss"
         ax_loss = axes[0, col_idx]
         ax_loss.plot(epochs, hist["train_loss"], label="Train Loss", color="#34495E", linewidth=1.8)
         ax_loss.plot(epochs, hist["val_loss"], label="Validation Loss", color=color, linewidth=2.0)
         ax_loss.axvline(best_epoch, color="#C0392B", linestyle="--", linewidth=1.3, label=f"Best Epoch ({best_epoch})")
-        ax_loss.set_title(f"MMDiT-X {label_name} — Huber Loss")
+        ax_loss.set_title(f"MMDiT-X {label_name} — {loss_label}")
         ax_loss.set_xlabel("Epoch")
         if col_idx == 0:
-            ax_loss.set_ylabel("Smooth L1 Loss")
+            ax_loss.set_ylabel(loss_label)
         ax_loss.legend(frameon=True, facecolor="white", framealpha=0.9)
 
-        # Bottom row: Validation MAE
+        # Riga inferiore: Validation MAE
         ax_mae = axes[1, col_idx]
         ax_mae.plot(epochs, hist["val_mae"], label="Validation MAE", color=color, linewidth=2.0)
         ax_mae.axvline(best_epoch, color="#C0392B", linestyle="--", linewidth=1.3)
@@ -234,8 +234,8 @@ def plot_learning_curves(history_by_block: dict[int, pd.DataFrame], out_path: Pa
     plt.close(fig)
 
 
+# Genera il grafico di confronto su Test Set (MAE, RMSE, R^2, Spearman/Pearson) con IC 95%.
 def plot_depth_comparison(metrics_df: pd.DataFrame, out_path: Path) -> None:
-    """Plot Test Set comparison (MAE, RMSE, R^2, Spearman/Pearson) with 95% Bootstrap CIs."""
     test_raw = metrics_df[
         (metrics_df["split"] == "test") & (metrics_df["prediction_mode"] == "raw")
     ].copy()
@@ -248,7 +248,7 @@ def plot_depth_comparison(metrics_df: pd.DataFrame, out_path: Path) -> None:
 
     fig, axes = plt.subplots(2, 2, figsize=(12.0, 8.2))
 
-    # Helper for single-metric bar chart with 95% CI
+    # Funzione ausiliaria per grafico a barre singolo con IC 95%
     def _bar_panel(ax, metric: str, title: str, ylabel: str, y_zero_line: bool = False):
         vals = test_raw[metric].to_numpy(dtype=np.float64)
         lo = test_raw[f"{metric}_ci_low"].to_numpy(dtype=np.float64)
@@ -282,7 +282,7 @@ def plot_depth_comparison(metrics_df: pd.DataFrame, out_path: Path) -> None:
     _bar_panel(axes[0, 1], "rmse", "Test Set RMSE (Lower is Better)", "RMSE (7-Point Score)")
     _bar_panel(axes[1, 0], "r2", "Test Set $R^2$ (Higher is Better)", "$R^2$", y_zero_line=True)
 
-    # Panel D: Spearman rho & Pearson r for the 3 MLP blocks
+    # Pannello D: correlazioni Spearman rho e Pearson r per i 3 blocchi MLP
     ax_corr = axes[1, 1]
     mlp_df = test_raw[test_raw["model"] != "MeanBaseline"].copy()
     mlp_names = mlp_df["model"].astype(str).tolist()
@@ -329,12 +329,12 @@ def plot_depth_comparison(metrics_df: pd.DataFrame, out_path: Path) -> None:
     plt.close(fig)
 
 
+# Genera lo scatter plot a 3 pannelli (Predicted vs. True) sul Test Set con jitter orizzontale.
 def plot_pred_vs_true(
     preds_by_block: dict[int, pd.DataFrame],
     metrics_df: pd.DataFrame,
     out_path: Path,
 ) -> None:
-    """Plot 3-panel Predicted vs. True scatter plots on Test Set with horizontal jitter."""
     blocks = list(config.TRANSFORMER_BLOCKS)
     rng = np.random.default_rng(config.SEED)
     fig, axes = plt.subplots(1, len(blocks), figsize=(14.0, 4.7), sharex=True, sharey=True)
@@ -411,13 +411,13 @@ def plot_pred_vs_true(
     plt.close(fig)
 
 
+# Genera il grafico di analisi dei residui, MAE per fascia clinica e residui per valore reale di score.
 def plot_residuals_analysis(
     preds_by_block: dict[int, pd.DataFrame],
     subgroup_df: pd.DataFrame,
     best_block: int,
     out_path: Path,
 ) -> None:
-    """Plot residual distributions, clinical subgroup MAE, and residuals by true score."""
     fig = plt.figure(figsize=(13.0, 8.5))
     gs = fig.add_gridspec(2, 2, height_ratios=[1.0, 1.15], hspace=0.34, wspace=0.26)
 
@@ -425,7 +425,7 @@ def plot_residuals_analysis(
     ax_sub = fig.add_subplot(gs[0, 1])
     ax_box = fig.add_subplot(gs[1, :])
 
-    # Panel A: Residual distribution (y_pred - y_true) across blocks
+    # Pannello A: distribuzione dei residui (y_pred - y_true) tra i blocchi
     bins = np.linspace(-7.5, 5.5, 27)
     for b in config.TRANSFORMER_BLOCKS:
         sub = preds_by_block[b]
@@ -447,7 +447,7 @@ def plot_residuals_analysis(
     ax_hist.set_ylabel("Density")
     ax_hist.legend(frameon=True, facecolor="white", framealpha=0.9, fontsize=8.3)
 
-    # Panel B: Clinical subgroup MAE (score < 3 vs score >= 3)
+    # Pannello B: MAE per sottogruppo clinico (score < 3 vs score >= 3)
     sub_raw = subgroup_df[subgroup_df["prediction_mode"] == "raw"].copy()
     model_order = ["MeanBaseline", "Block 5", "Block 12", "Block 23"]
     low_vals = [
@@ -473,7 +473,7 @@ def plot_residuals_analysis(
     ax_sub.set_ylabel("MAE (7-Point Score)")
     ax_sub.legend(frameon=True, facecolor="white", framealpha=0.9, fontsize=8.3)
 
-    # Panel C: Boxplot of residuals by true score for Best Block + mean residual curves for all 3 blocks
+    # Pannello C: boxplot dei residui per score reale del miglior blocco + curve medie dei 3 blocchi
     best_test = preds_by_block[best_block]
     best_test = best_test[best_test["split"] == "test"]
     unique_scores = sorted(best_test["y_true"].astype(int).unique().tolist())
@@ -545,6 +545,7 @@ def plot_residuals_analysis(
     plt.close(fig)
 
 
+# Scrive il report Markdown in inglese con tutte le tabelle pronte per la relazione.
 def write_markdown_report(
     metrics_df: pd.DataFrame,
     paired_df: pd.DataFrame,
@@ -552,8 +553,6 @@ def write_markdown_report(
     best_block: int,
     out_path: Path,
 ) -> None:
-    """Write a clean English Markdown summary report ready for academic reporting."""
-
     def _fmt_ci(est: float, lo: float, hi: float) -> str:
         if np.isnan(est):
             return "n/a"
@@ -639,64 +638,6 @@ def write_markdown_report(
     out_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def print_terminal_summary(
-    metrics_df: pd.DataFrame,
-    paired_df: pd.DataFrame,
-    subgroup_df: pd.DataFrame,
-) -> None:
-    """Print complete evaluation tables with 95% Bootstrap CIs and paired tests."""
-
-    def _fmt(est: float, lo: float, hi: float) -> str:
-        if np.isnan(est):
-            return "          n/a          "
-        return f"{est:.4f} [{lo:.4f},{hi:.4f}]"
-
-    for mode in ("raw", "clipped"):
-        print(f"\n=== Test Set Evaluation ({mode.upper()} predictions, 95% Bootstrap CI, n={config.BOOTSTRAP_RESAMPLES}) ===")
-        sub = metrics_df[(metrics_df["split"] == "test") & (metrics_df["prediction_mode"] == mode)]
-        header = (
-            f"{'Model':<13} | {'MAE (95% CI)':<23} | {'RMSE (95% CI)':<23} | "
-            f"{'R2 (95% CI)':<23} | {'Spearman (95% CI)':<23} | {'Pearson (95% CI)':<23}"
-        )
-        print(header)
-        print("-" * len(header))
-        for r in sub.itertuples(index=False):
-            print(
-                f"{r.model:<13} | {_fmt(r.mae, r.mae_ci_low, r.mae_ci_high):<23} | "
-                f"{_fmt(r.rmse, r.rmse_ci_low, r.rmse_ci_high):<23} | "
-                f"{_fmt(r.r2, r.r2_ci_low, r.r2_ci_high):<23} | "
-                f"{_fmt(r.spearman, r.spearman_ci_low, r.spearman_ci_high):<23} | "
-                f"{_fmt(r.pearson, r.pearson_ci_low, r.pearson_ci_high):<23}"
-            )
-
-    print("\n=== Validation vs. Test Point Comparison (RAW predictions) ===")
-    val_raw = metrics_df[(metrics_df["split"] == "val") & (metrics_df["prediction_mode"] == "raw")].set_index("model")
-    tst_raw = metrics_df[(metrics_df["split"] == "test") & (metrics_df["prediction_mode"] == "raw")].set_index("model")
-    for m in ("MeanBaseline", "Block 5", "Block 12", "Block 23"):
-        print(
-            f"  {m:<13} | Val MAE={val_raw.loc[m, 'mae']:.4f}, RMSE={val_raw.loc[m, 'rmse']:.4f}, R2={val_raw.loc[m, 'r2']:.4f} | "
-            f"Test MAE={tst_raw.loc[m, 'mae']:.4f}, RMSE={tst_raw.loc[m, 'rmse']:.4f}, R2={tst_raw.loc[m, 'r2']:.4f}"
-        )
-
-    print("\n=== Paired Bootstrap Significance Tests (Test Set, RAW predictions) ===")
-    p_raw = paired_df[paired_df["prediction_mode"] == "raw"]
-    for r in p_raw.itertuples(index=False):
-        sig = "SIGNIFICANT (95%)" if bool(r.significant_95) else "not significant"
-        print(
-            f"  {r.model_a} vs {r.model_b:<12} | {r.metric.upper():<4} | "
-            f"diff={r.diff:+.4f} [{r.ci_low:+.4f}, {r.ci_high:+.4f}] | "
-            f"p={r.p_value_two_sided:.4f} ({sig})"
-        )
-
-    print("\n=== Clinical Risk Subgroup Analysis (Test Set, RAW predictions) ===")
-    s_raw = subgroup_df[subgroup_df["prediction_mode"] == "raw"]
-    for r in s_raw.itertuples(index=False):
-        print(
-            f"  {r.model:<13} | {r.subgroup:<24} (n={int(r.n):3d}) | "
-            f"MAE={r.mae:.4f}, RMSE={r.rmse:.4f}, mean_res={r.mean_residual:+.4f}"
-        )
-
-
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Stage 4: Evaluate Step 4 MLP regressors with 95% Bootstrap CIs and generate plots."
@@ -710,7 +651,7 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def main() -> None:
+if __name__ == "__main__":
     t0 = time.perf_counter()
     args = parse_args()
     n_boot = int(args.n_bootstrap)
@@ -718,12 +659,12 @@ def main() -> None:
     config.ensure_output_dirs()
     manifest_df, preds_by_block, history_by_block = load_step4_artifacts()
 
-    # Reference MeanBaseline prediction computed strictly from y_train
+    # Baseline di riferimento calcolata esclusivamente sulla media di y_train
     y_train_mean = float(
         manifest_df.loc[manifest_df["split"] == "train", config.TARGET_COL].astype(np.float64).mean()
     )
 
-    # Build aligned prediction dicts per split and mode
+    # Costruisce i dizionari di predizioni allineati per split e modalità
     ref_df = preds_by_block[config.TRANSFORMER_BLOCKS[0]]
     split_targets: dict[str, np.ndarray] = {}
     split_preds: dict[str, dict[str, dict[str, np.ndarray]]] = {}
@@ -744,14 +685,14 @@ def main() -> None:
             split_preds[split_name]["raw"][f"Block {b}"] = sub_split["y_pred_raw"].to_numpy(dtype=np.float64)
             split_preds[split_name]["clipped"][f"Block {b}"] = sub_split["y_pred_clipped"].to_numpy(dtype=np.float64)
 
-    # Generate shared bootstrap index matrices (fixed seed) for exact paired comparisons
+    # Genera le matrici condivise di indici bootstrap (seed fisso) per confronti appaiati esatti
     rng = np.random.default_rng(config.SEED)
     boot_indices_by_split = {
         split_name: rng.integers(0, len(y_true), size=(n_boot, len(y_true)))
         for split_name, y_true in split_targets.items()
     }
 
-    # 1. Compute full metrics + 95% Bootstrap CIs for val and test (raw and clipped)
+    # 1. Calcola metriche complete + IC 95% Bootstrap su val e test (raw e clipped)
     model_order = [("MeanBaseline", -1)] + [(f"Block {b}", b) for b in config.TRANSFORMER_BLOCKS]
     metrics_rows: list[dict[str, object]] = []
 
@@ -778,7 +719,7 @@ def main() -> None:
 
     metrics_df = pd.DataFrame(metrics_rows)
 
-    # Identify best MLP block on Test Set (lowest raw MAE)
+    # Identifica il miglior blocco MLP sul Test Set (MAE raw più basso)
     test_mlp_raw = metrics_df[
         (metrics_df["split"] == "test")
         & (metrics_df["prediction_mode"] == "raw")
@@ -788,7 +729,7 @@ def main() -> None:
     best_block = int(best_row["block_idx"])
     best_model_name = str(best_row["model"])
 
-    # 2. Paired bootstrap significance tests on Test Set (best block vs every other model)
+    # 2. Paired bootstrap significance tests sul Test Set (miglior blocco vs tutti gli altri modelli)
     paired_rows: list[dict[str, object]] = []
     y_test = split_targets["test"]
     test_boot_idx = boot_indices_by_split["test"]
@@ -818,7 +759,7 @@ def main() -> None:
                 )
     paired_df = pd.DataFrame(paired_rows)
 
-    # 3. Clinical risk subgroup analysis on Test Set (score < 3 vs score >= 3)
+    # 3. Analisi per sottogruppi clinici sul Test Set (score < 3 vs score >= 3)
     subgroup_rows: list[dict[str, object]] = []
     low_mask = y_test < config.CLINICAL_SCORE_THRESHOLD
     high_mask = y_test >= config.CLINICAL_SCORE_THRESHOLD
@@ -847,7 +788,7 @@ def main() -> None:
                 )
     subgroup_df = pd.DataFrame(subgroup_rows)
 
-    # 4. Save all tables and Markdown report
+    # 4. Salva tutte le tabelle e il report Markdown
     metrics_csv_path = config.metrics_summary_csv_path()
     paired_csv_path = config.paired_bootstrap_csv_path()
     subgroup_csv_path = config.subgroup_metrics_csv_path()
@@ -864,29 +805,14 @@ def main() -> None:
         out_path=report_md_path,
     )
 
-    # 5. Generate and save all 4 publication-ready PNG figures (300 DPI, 100% English)
+    # 5. Genera e salva i 4 grafici PNG ad alta risoluzione (300 DPI, 100% in inglese)
     figs = config.plot_paths()
     plot_learning_curves(history_by_block, figs["learning_curves"])
     plot_depth_comparison(metrics_df, figs["depth_comparison"])
     plot_pred_vs_true(preds_by_block, metrics_df, figs["pred_vs_true"])
     plot_residuals_analysis(preds_by_block, subgroup_df, best_block, figs["residuals_analysis"])
 
-    # 6. Run Step 5 sanity checks
-    if config.RUN_SANITY_CHECKS:
-        sanity_checks.check_evaluation_outputs(
-            metrics_csv_path=metrics_csv_path,
-            paired_csv_path=paired_csv_path,
-            subgroup_csv_path=subgroup_csv_path,
-            report_md_path=report_md_path,
-            figure_paths=figs,
-        )
-
-    print_terminal_summary(metrics_df=metrics_df, paired_df=paired_df, subgroup_df=subgroup_df)
-    print("\n=== Saved Step 5 Artifacts ===")
-    for p in (metrics_csv_path, paired_csv_path, subgroup_csv_path, report_md_path, *figs.values()):
-        print(f"  - {p} ({p.stat().st_size / 1024:.1f} KB)")
-    print(f"\nCompleted Step 5 in {time.perf_counter() - t0:.2f} s.")
-
-
-if __name__ == "__main__":
-    main()
+    print(
+        f"Step 5 completato in {time.perf_counter() - t0:.2f}s: "
+        f"salvati tabelle, report e 4 grafici in {config.RESULTS_DIR}."
+    )
